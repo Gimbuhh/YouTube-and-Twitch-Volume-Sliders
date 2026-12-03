@@ -741,6 +741,12 @@ test('Twitch: volume mouse interactions do not keep keyboard focus',async()=>{
   const overlay=runtime.document.getElementById('tm-volume-slider-overlay');
   const icon=overlay.querySelector('button.tm-volume-icon-cell');
   const slider=runtime.document.getElementById('tm-volume-slider-range');
+  // JSDOM 31 matches :focus-visible on every focused element regardless of input modality;
+  // model pointer-acquired focus for this mouse-interaction test.
+  for(const element of [icon,slider]){
+    const originalMatches=element.matches.bind(element);
+    element.matches=(selector)=>selector===':focus-visible'?false:originalMatches(selector);
+  }
 
   icon.focus();
   assert.equal(runtime.document.activeElement,icon);
@@ -1062,8 +1068,8 @@ for(const config of platforms){
     assert.equal(overlayStyle.getPropertyValue('--tm-pill-min-width').trim(),'228px');
     assert.equal(overlayStyle.getPropertyValue('--tm-pill-zoom-adaptive-width').trim(),'calc(34vw - 92px)');
     assert.equal(overlayStyle.getPropertyValue('--tm-pill-max-width').trim(),'368px');
-    // CSS serialization may omit whitespace after commas without changing the expression.
-    assert.equal(overlayStyle.getPropertyValue('--tm-pill-expanded-width').trim().replace(/,\s*/g,','),'clamp(var(--tm-pill-min-width),var(--tm-pill-zoom-adaptive-width),var(--tm-pill-max-width))');
+    // JSDOM 31 resolves nested custom properties in getComputedStyle; omit comma whitespace when comparing.
+    assert.equal(overlayStyle.getPropertyValue('--tm-pill-expanded-width').trim().replace(/,\s*/g,','),'clamp(228px,calc(34vw - 92px),368px)');
     assert.match(style.textContent,/Browser zoom reduces the CSS viewport width/);
     assert.match(style.textContent,/@media \(max-width:\s*320px\)\s*{[^}]*--tm-pill-min-width:\s*176px/s);
     assert.match(style.textContent,/@media \(max-width:\s*320px\)[\s\S]*--tm-pill-zoom-adaptive-width:\s*min\(216px,\s*calc\(64vw - 14px\)\)/);
@@ -1115,7 +1121,7 @@ for(const config of platforms){
     assert.equal(overlayStyle.getPropertyValue('--tm-pill-min-width').trim(),'274px');
     assert.equal(overlayStyle.getPropertyValue('--tm-pill-zoom-adaptive-width').trim(),'calc(34vw - 46px)');
     assert.equal(overlayStyle.getPropertyValue('--tm-pill-max-width').trim(),'414px');
-    assert.equal(overlayStyle.getPropertyValue('--tm-pill-expanded-width').trim().replace(/,\s*/g,','),'clamp(var(--tm-pill-min-width),var(--tm-pill-zoom-adaptive-width),var(--tm-pill-max-width))');
+    assert.equal(overlayStyle.getPropertyValue('--tm-pill-expanded-width').trim().replace(/,\s*/g,','),'clamp(274px,calc(34vw - 46px),414px)');
     assert.match(runtime.document.getElementById('tm-volume-slider-style').textContent,/@media \(max-width:\s*320px\)[\s\S]*tm-volume-appearance-classic[\s\S]*--tm-pill-min-width:\s*196px/);
     assert.match(runtime.document.getElementById('tm-volume-slider-style').textContent,/@media \(max-width:\s*320px\)[\s\S]*tm-volume-appearance-classic[\s\S]*--tm-pill-zoom-adaptive-width:\s*min\(262px,\s*calc\(64vw \+ 6px\)\)/);
     assert.equal(runtime.window.getComputedStyle(overlay).getPropertyValue('--tm-slider-row-offset').trim(),'108px');
@@ -1230,7 +1236,7 @@ for(const config of platforms){
     const sliderRowStyle=runtime.window.getComputedStyle(sliderRow);
     const ticksStyle=runtime.window.getComputedStyle(ticks);
     const overlayStyle=runtime.window.getComputedStyle(overlay);
-    assert.equal(overlayStyle.getPropertyValue('--tm-pill-expanded-width').trim().replace(/,\s*/g,','),'clamp(var(--tm-pill-min-width),var(--tm-pill-zoom-adaptive-width),var(--tm-pill-max-width))');
+    assert.equal(overlayStyle.getPropertyValue('--tm-pill-expanded-width').trim().replace(/,\s*/g,','),'clamp(228px,calc(34vw - 92px),368px)');
     assert.equal(sliderRow.style.width,'');
     assert.equal(sliderRow.style.flex,'');
     assert.equal(ticksStyle.opacity,'1');
