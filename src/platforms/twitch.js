@@ -5,16 +5,25 @@ import { createVolumeFeedback } from '../shared/volume-feedback.js';
 import { focusedTwitchExtensionKey } from './twitch-extension-keys.js';
 import { updateNormalizationIcon } from '../shared/normalization-ui.js';
 import { createOverlayUi, createVolumeOverlay } from '../shared/overlay-ui.js';
-import { createOptionsUi } from '../shared/options-ui.js';
 import { createVolumeSettings } from '../shared/settings.js';
-import { clampVolume, createVolumePersistence, snapToStep, stepVolume } from '../shared/volume.js';
-import { bindOptionsPopupKeyboard, createOptionsButtonIconSvg } from '../shared/options.js';
+import { clampVolume, createMutePersistence, createVolumePersistence } from '../shared/volume.js';
 import { createCleanupRegistry, createOverlayLifecycle, createVideoLocator } from '../shared/lifecycle.js';
-import { installOptionsStyles } from '../shared/options-styles.js';
-import { installVolumeSliderStyles } from '../shared/slider-styles.js';
-import { bindRangePointerInteraction, bindWheelVolumeStep, createVolumeControlElements, syncVolumeControl } from '../shared/slider-interactions.js';
+import { syncVolumeControl } from '../shared/slider-interactions.js';
 import { createTwitchControlsVisibilityManager } from './twitch-controls-visibility.js';
 import { registerExistingTwitchAudio, syncTwitchAudioCompatibility } from './twitch-audio-compatibility.js';
+import {
+    bindSharedOverlayControls,
+    createAttachObserverController,
+    createDefaultUserSettings,
+    createOptionsButtonController,
+    createOptionsPopupController,
+    createPlatformStorageConfig,
+    createSliderStylesInstaller,
+    isEditableTarget,
+    mutationAddsVideo,
+    SHARED_DEFAULTS,
+    SHARED_IDS
+} from '../shared/platform-controller.js';
 
 export function startTwitchVolumeSlider() {
     'use strict';
@@ -26,28 +35,20 @@ export function startTwitchVolumeSlider() {
         storage = localStorage;
     } catch { /* settings can still work for this page session */ }
 
-    const OVERLAY_ID = 'tm-volume-slider-overlay';
-    const SLIDER_ID = 'tm-volume-slider-range';
-    const VALUE_LABEL_ID = 'tm-volume-slider-value';
-    const OPTIONS_STYLE_ID = 'tm-volume-options-style';
-    const OPTIONS_BUTTON_ID = 'tm-volume-options-button';
-    const OPTIONS_POPUP_ID = 'tm-volume-options-popup';
-    const STORAGE_KEY = 'tm-twitch-volume';
-    const MUTE_STORAGE_KEY = 'tm-twitch-muted';
-    const VOLUME_MODE_KEY = 'tm-twitch-volume-slider-mode';
-    const SLIDER_LOCATION_KEY = 'tm-twitch-volume-slider-location';
-    const VOLUME_STEP_KEY = 'tm-twitch-volume-slider-step';
-    const LEGACY_SNAP_TO_5_KEY = 'tm-twitch-volume-slider-snap-to-5';
-    const ALWAYS_EXPANDED_KEY = 'tm-twitch-volume-slider-always-expanded';
-    const OVERLAY_OPACITY_IDLE_KEY = 'tm-twitch-volume-slider-opacity-idle';
-    const OVERLAY_OPACITY_ACTIVE_KEY = 'tm-twitch-volume-slider-opacity-active';
-    const OVERLAY_SIZE_KEY = 'tm-twitch-volume-slider-size';
-    const SLIDER_THICKNESS_KEY = 'tm-twitch-volume-slider-thickness';
-    const VOLUME_APPEARANCE_KEY = 'tm-twitch-volume-slider-appearance';
-    const DEFAULT_OVERLAY_OPACITY_IDLE = 45;
-    const DEFAULT_OVERLAY_OPACITY_ACTIVE = 95;
-    const DEFAULT_OVERLAY_SIZE = 100;
-    const DEFAULT_SLIDER_THICKNESS = 75;
+    const {
+        overlayId: OVERLAY_ID,
+        sliderId: SLIDER_ID,
+        valueLabelId: VALUE_LABEL_ID,
+        optionsStyleId: OPTIONS_STYLE_ID,
+        optionsButtonId: OPTIONS_BUTTON_ID,
+        optionsPopupId: OPTIONS_POPUP_ID
+    } = SHARED_IDS;
+    const {
+        volumeKey: STORAGE_KEY,
+        muteKey: MUTE_STORAGE_KEY,
+        keys: SETTINGS_KEYS,
+        legacyCleanupKeys: LEGACY_CLEANUP_KEYS
+    } = createPlatformStorageConfig('twitch');
     const STORAGE_WRITE_DEBOUNCE_MS = 150;
     const VOLUME_CHANGE_EXPANDED_HOLD_MS = 1200;
     const KEYBOARD_VOLUME_STEP = 5;
@@ -72,27 +73,7 @@ export function startTwitchVolumeSlider() {
     const VOLUME_PANEL_DROP_SHADOW = 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.06))';
     const STARTUP_MUTE_GUARD_MS = 4000;
     const STARTUP_MUTE_GUARD_INTERVAL_MS = 50;
-    const USER_SETTINGS = {
-        // Volume slider mode: 'saved', 'off', 'on', or 'replace-native'. Default: 'saved'
-        volumeSliderMode: 'saved',
-        // Slider location: 'saved', 'controls', or 'video'. Default: 'saved'
-        sliderLocation: 'saved',
-        // Volume adjustment step: 'saved', 1, 2, 5, or 10. Default: 'saved'
-        volumeStep: 'saved',
-        // Keep the volume pill expanded: 'saved', true, or false. Default: 'saved'
-        alwaysExpanded: 'saved',
-        // Opacity for the on-video slider when idle/focused: 'saved' or 0-100. Default: 'saved'
-        overlayOpacityUnfocused: 'saved',
-        overlayOpacityFocused: 'saved',
-        // On-video slider size: 'saved' or 100-200 as a percentage. Default: 100
-        overlaySize: 'saved',
-        // Bar thickness: 'saved' or 25-125 as a percentage of the 2.5 bar. Default: 75
-        sliderThickness: 'saved',
-        // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
-        volumeAppearance: 'saved',
-        // Loudness normalization: 'saved', true, or false. Default: off
-        normalizeVolume: 'saved'
-    };
+    const USER_SETTINGS = createDefaultUserSettings();
 
     let cachedApi = null;
     let cachedApiFromElement = null;
@@ -106,13 +87,11 @@ export function startTwitchVolumeSlider() {
     let navLateRestoreTimer = 0;
     let navDebounceTimer = 0;
     let lastKnownPath = window.location.pathname;
-    let attachObserver = null;
-    let attachObserverTarget = null;
-    let attachBootstrapObserver = null;
     let nativeSettingsObserver = null;
     let nativeSettingsObserverTarget = null;
     let delayedFirstAttachRestoreTimer = 0;
     let playerBoundaryResizeFrame = 0;
+    let activeOverlayLayoutHandler = null;
     const overlayLifecycle = createOverlayLifecycle();
     const { getVideoElement, resetVideoElement, ensurePlayerPositioning } = createVideoLocator(document, window);
     const USER_INTENT_GRACE_MS = 5000;
@@ -124,21 +103,54 @@ export function startTwitchVolumeSlider() {
     // Overlay State
     // -------------------------------
 
-    const { isNormalizationEnabled, setNormalizationEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
-        document, storage, userSettings: USER_SETTINGS, overlayId: OVERLAY_ID,
-        keys: { normalization: 'tm-twitch-volume-slider-normalization', mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
-        defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
-        onPlacementChanged: () => { attachSliderIfPossible(); applyNativeVolumeVisibility(); },
+    const settings = createVolumeSettings({
+        document,
+        window,
+        storage,
+        userSettings: USER_SETTINGS,
+        overlayId: OVERLAY_ID,
+        keys: SETTINGS_KEYS,
+        legacyCleanupKeys: LEGACY_CLEANUP_KEYS,
+        defaults: SHARED_DEFAULTS,
+        onPlacementChanged: () => {
+            attachSliderIfPossible();
+            applyNativeVolumeVisibility();
+        },
         onNormalizationChanged: () => syncNormalization(),
-        onModeChanged: (mode) => { if (mode === 'off') removeOverlay(); else attachSliderIfPossible(); applyNativeVolumeVisibility(); injectVolumeOptionsButton(); refreshOptionsPopupState(); updateOptionsButtonState(); syncNormalization(); },
+        onModeChanged: (mode) => {
+            if (mode === 'off') removeOverlay();
+            else attachSliderIfPossible();
+            applyNativeVolumeVisibility();
+            injectVolumeOptionsButton();
+            refreshOptionsPopupState();
+            updateOptionsButtonState();
+            syncNormalization();
+        },
+        onExternalChange: () => {
+            refreshOptionsPopupState();
+            updateOptionsButtonState();
+        },
         clearExpandedHold: (overlay) => clearExpandedHold(overlay),
         setOverlayExpanded: (overlay, expanded, force, options) => setOverlayExpanded(overlay, expanded, force, options),
-        collapseOverlayIfIdle: overlay => collapseOverlayIfIdle(overlay),
+        collapseOverlayIfIdle: (overlay) => collapseOverlayIfIdle(overlay),
         ensureOverlay: () => {
             attachSliderIfPossible();
             return document.getElementById(OVERLAY_ID);
         }
     });
+    const {
+        isNormalizationEnabled,
+        getVolumeSliderMode,
+        isSliderOnVideo,
+        updateOverlayAppearance,
+        getVolumeStep,
+        isAlwaysExpandedEnabled,
+        updateSliderThickness,
+        isOverlayInteractionFocused,
+        updateOverlayOpacity,
+        isOverlayEnabled,
+        isNativeVolumeReplacementEnabled
+    } = settings;
     registerExistingTwitchAudio(window, getVideoElement());
     const normalizer = createVolumeNormalizer({
         window, getVolume: getRawVolume, setVolume: setRawVolume, isMuted,
@@ -154,13 +166,14 @@ export function startTwitchVolumeSlider() {
     }
 
     function syncNormalizationIcon() {
-        updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus());
+        updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus(), normalizer.getDetails());
     }
 
-    const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume } = createVolumePersistence({
+    const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume } = createVolumePersistence({
         window, storage, storageKey: STORAGE_KEY, debounceMs: STORAGE_WRITE_DEBOUNCE_MS,
         getVolumeStep
     });
+    const { readSavedMute, saveMute } = createMutePersistence({ storage, storageKey: MUTE_STORAGE_KEY });
     const makeControlsVisibilityManager = () => createTwitchControlsVisibilityManager({
             window,
             MutationObserver: window.MutationObserver,
@@ -387,12 +400,13 @@ export function startTwitchVolumeSlider() {
         }
     }
 
-    function createStylesIfNeeded() {
-        installVolumeSliderStyles({
-            document, platform: 'twitch', overlayId: OVERLAY_ID, valueLabelId: VALUE_LABEL_ID,
-            panelDropShadow: VOLUME_PANEL_DROP_SHADOW
-        });
-    }
+    const createStylesIfNeeded = createSliderStylesInstaller({
+        document,
+        platform: 'twitch',
+        overlayId: OVERLAY_ID,
+        valueLabelId: VALUE_LABEL_ID,
+        panelDropShadow: VOLUME_PANEL_DROP_SHADOW
+    });
 
     const { updateSliderBar, updateVolumeIndicator, setOverlayExpanded, shouldKeepOverlayExpanded, clearExpandedHold, collapseOverlayIfIdle, markVolumeChangedWhileExpanded, makeVolumeIndicatorSvg, populateSliderTicks } = createOverlayUi({
         document, window, isAlwaysExpandedEnabled, isSliderOnVideo,
@@ -430,6 +444,10 @@ export function startTwitchVolumeSlider() {
      */
     function getTwitchPlayerApi(video) {
         try {
+            if (cachedApi && cachedApiFromElement?.isConnected &&
+                (!video || cachedApiFromElement === video || cachedApiFromElement.contains(video) || video.contains(cachedApiFromElement))) {
+                return cachedApi;
+            }
             const playerSel = 'div[data-a-target="player-overlay-click-handler"], [data-a-target="video-player"], .video-player';
             const player = getPlayerContainer(video);
             const candidates = [
@@ -590,15 +608,6 @@ export function startTwitchVolumeSlider() {
         }
     }
 
-    function readSavedMute() {
-        try {
-            const savedMute = localStorage.getItem(MUTE_STORAGE_KEY);
-            if (savedMute === 'true') return true;
-            if (savedMute === 'false') return false;
-        } catch (e) { /* ignore storage errors */ }
-        return null;
-    }
-
     function restoreSavedVolumeBeforeControls(video = getVideoElement()) {
         if (!video) return false;
         startupLockUntil = Math.max(startupLockUntil, Date.now() + 2000);
@@ -643,15 +652,6 @@ export function startTwitchVolumeSlider() {
         return !!video?.isConnected && readSavedMute() === true && Date.now() > userIntentUntil;
     }
 
-    /**
-     * Save mute state to localStorage.
-     */
-    function saveMute(muted) {
-        try {
-            localStorage.setItem(MUTE_STORAGE_KEY, muted ? 'true' : 'false');
-        } catch (e) { /* ignore storage errors */ }
-    }
-
     function markUserVolumeIntent() {
         cancelDelayedFirstAttachRestore();
         stopStartupMuteGuard();
@@ -671,169 +671,43 @@ export function startTwitchVolumeSlider() {
         } catch (e) { /* prevent crash */ }
     }
 
-    function ensureOptionsStyles() {
-        installOptionsStyles({
-            document, platform: 'twitch', styleId: OPTIONS_STYLE_ID,
-            optionsButtonId: OPTIONS_BUTTON_ID, optionsPopupId: OPTIONS_POPUP_ID,
-            accentDark: VOLUME_ACCENT_DARK
-        });
-    }
-
-    function updateOptionsButtonState(btn = document.getElementById(OPTIONS_BUTTON_ID)) {
-        if (!btn) return;
-        const mode = getVolumeSliderMode();
-        const label = 'Volume Slider Options';
-        if (btn.dataset.tmVolumeMode !== mode) { btn.dataset.tmVolumeMode = mode; }
-        if (btn.getAttribute('aria-label') !== label) { btn.setAttribute('aria-label', label); }
-        if (btn.dataset.tmTooltip !== label) { btn.dataset.tmTooltip = label; }
-        if (btn.hasAttribute('title')) { btn.removeAttribute('title'); }
-    }
-
-    function injectVolumeOptionsButton() {
-        ensureOptionsStyles();
-        const player = getPlayerContainer();
-        if (isTwitchPreviewPlayer(player)) {
-            removeVolumeOptionsButton();
-            return;
-        }
-        const host = getTwitchRightControlsHost(player || undefined);
-        const settingsWrapper = getTwitchSettingsWrapper(host);
-        const settingsBtn = getTwitchSettingsButton(host);
-        if (!host || !settingsWrapper || !settingsBtn) return;
-        ensureNativeSettingsHoldIsolation();
-
-        let wrapper = document.getElementById(`${OPTIONS_BUTTON_ID}-wrapper`);
-        if (wrapper && wrapper.parentElement === host && wrapper.nextElementSibling === settingsWrapper) {
-            updateOptionsButtonState();
-            return;
-        }
-        if (wrapper && wrapper.querySelector(`#${OPTIONS_BUTTON_ID}`)) {
-            host.insertBefore(wrapper, settingsWrapper);
-            updateOptionsButtonState();
-            return;
-        }
-        wrapper?.remove();
-
-        wrapper = document.createElement('div');
-        wrapper.id = `${OPTIONS_BUTTON_ID}-wrapper`;
-        wrapper.className = 'InjectLayout-sc-1i43xsx-0 iDMNUO';
-
-        const inner = document.createElement('div');
-        inner.className = 'Layout-sc-1xcs6mc-0 ScLayoutCssVars-sc-1pn65j5-0 jfyitl kDsKkP';
-
-        const btn = document.createElement('button');
-        btn.id = OPTIONS_BUTTON_ID;
-        btn.type = 'button';
-        btn.className = settingsBtn.className || 'ScCoreButton-sc-ocjdkq-0 ScButtonIcon-sc-9yap0r-0';
-        btn.setAttribute('aria-haspopup', 'true');
-        btn.setAttribute('aria-expanded', 'false');
-
-        const figure = document.createElement('div');
-        figure.className = 'ButtonIconFigure-sc-1emm8lf-0 lnTwMD';
-        const svgWrap = document.createElement('div');
-        svgWrap.className = 'ScSvgWrapper-sc-wkgzod-0 kccyMt tw-svg';
-        svgWrap.appendChild(createOptionsButtonIconSvg(document));
-        figure.appendChild(svgWrap);
-        btn.appendChild(figure);
-        updateOptionsButtonState(btn);
-
-        btn.addEventListener('click', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            toggleVolumeOptionsPopup();
-        });
-
-        inner.appendChild(btn);
-        wrapper.appendChild(inner);
-        host.insertBefore(wrapper, settingsWrapper);
-    }
-
-    function isOptionsButtonInPreferredSlot() {
-        const host = getTwitchRightControlsHost();
-        const settingsWrapper = getTwitchSettingsWrapper(host);
-        const wrapper = document.getElementById(`${OPTIONS_BUTTON_ID}-wrapper`);
-        return !!(host && settingsWrapper && wrapper && wrapper.parentElement === host && wrapper.nextElementSibling === settingsWrapper);
-    }
-
-    function removeVolumeOptionsButton() {
-        document.getElementById(`${OPTIONS_BUTTON_ID}-wrapper`)?.remove();
-        closeVolumeOptionsPopup();
-    }
-
-    let optionsPopupOutsideHandler = null;
-    let optionsPopupKeyboardCleanup = null;
-    let optionsPopupRepositionHandler = null;
-    let optionsPopupOpener = null;
-    let optionsPostCloseOutsideHandler = null;
-
-    function getOptionsPopup() {
-        return document.getElementById(OPTIONS_POPUP_ID);
-    }
-
-    function isOptionsPopupOpen() {
-        const popup = getOptionsPopup();
-        return !!popup && !popup.hasAttribute('hidden');
-    }
-
-    const { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview } = createOptionsUi({
-        document, optionsPopupId: OPTIONS_POPUP_ID, refreshOptionsPopupState,
-        getVolumeSliderMode, setVolumeSliderMode,
-        getVolumeAppearance, setVolumeAppearance,
-        isNormalizationEnabled, setNormalizationEnabled, getNormalizationStatus: () => normalizer.getStatus(),
-        getNormalizationDetails: () => normalizer.getDetails(),
-        getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled,
-        isSliderOnVideo, setSliderLocation, getSavedOverlayOpacityPercent,
-        setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent,
-        getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent,
-        getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent,
-        beginThicknessSliderPreview, endThicknessSliderPreview,
-        beginOpacitySliderPreview, endOpacitySliderPreview
+    const {
+        ensureOptionsStyles,
+        updateOptionsButtonState,
+        isOptionsButtonInPreferredSlot,
+        injectVolumeOptionsButton,
+        removeVolumeOptionsButton
+    } = createOptionsButtonController({
+        document,
+        platform: 'twitch',
+        styleId: OPTIONS_STYLE_ID,
+        optionsButtonId: OPTIONS_BUTTON_ID,
+        optionsPopupId: OPTIONS_POPUP_ID,
+        accentDark: VOLUME_ACCENT_DARK,
+        getVolumeSliderMode,
+        wrapButton: true,
+        getSlot: ({ forInject = false } = {}) => {
+            if (forInject) {
+                const player = getPlayerContainer();
+                if (isTwitchPreviewPlayer(player)) return { remove: true };
+                const host = getTwitchRightControlsHost(player || undefined);
+                const anchor = getTwitchSettingsWrapper(host);
+                const settingsBtn = getTwitchSettingsButton(host);
+                if (!host || !anchor || !settingsBtn) return null;
+                return { host, anchor, settingsBtn, onBeforeInsert: ensureNativeSettingsHoldIsolation };
+            }
+            const host = getTwitchRightControlsHost();
+            const anchor = getTwitchSettingsWrapper(host);
+            return host && anchor ? { host, anchor } : null;
+        },
+        configureButton: (btn, slot) => {
+            btn.className = slot.settingsBtn.className || 'ScCoreButton-sc-ocjdkq-0 ScButtonIcon-sc-9yap0r-0';
+        },
+        onTogglePopup: () => toggleVolumeOptionsPopup(),
+        onClosePopup: () => closeVolumeOptionsPopup()
     });
 
-    function refreshOptionsPopupState() {
-        syncOptionsPopupState(getOptionsPopup());
-    }
-
-    function ensureOptionsPopup() {
-        const player = getPlayerContainer();
-        const overlayHost = getVideoOverlayContainer(undefined, player);
-        if (!overlayHost) return null;
-        let popup = getOptionsPopup();
-        if (!popup || !popup.isConnected) {
-            closeVolumeOptionsPopup();
-            popup?.remove();
-            popup = buildOptionsPopup();
-            ensurePlayerPositioning(overlayHost);
-            overlayHost.appendChild(popup);
-        }
-        return popup;
-    }
-
-    function positionOptionsPopup(popup, resetScroll = false) {
-        const btn = document.getElementById(OPTIONS_BUTTON_ID);
-        const player = getPlayerContainer();
-        const overlayHost = getVideoOverlayContainer(undefined, player);
-        if (!btn || !overlayHost || !popup) return;
-        const playerRect = overlayHost.getBoundingClientRect();
-        const btnRect = btn.getBoundingClientRect();
-        const bottomPx = playerRect.bottom - btnRect.top + 8;
-
-        popup.style.right = `${Math.max(8, playerRect.right - btnRect.right)}px`;
-        popup.style.bottom = `${Math.max(8, bottomPx)}px`;
-        popup.style.left = 'auto';
-        popup.style.top = 'auto';
-
-        const margin = 8;
-        // Scrolling must not change the player's menu height or its anchor.
-        const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-        const playerHeight = playerRect.height - Math.max(margin, bottomPx) - margin;
-        popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(playerHeight, viewportHeight - margin * 2)))}px`;
-
-        const body = popup.querySelector('.tm-volume-options-body');
-        if (!body) return;
-        if (resetScroll) body.scrollTop = 0;
-        else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
-    }
+    let optionsPostCloseOutsideHandler = null;
 
     function hideTwitchControls() {
         const controlsRoot = getTwitchPlayerControlsRoot();
@@ -877,14 +751,6 @@ export function startTwitchVolumeSlider() {
 
     function startKeyboardControlsHold() {
         controlsVisibility.hold('keyboard-volume', KEYBOARD_CONTROLS_HOLD_MS);
-    }
-
-    function startOptionsControlsHold() {
-        controlsVisibility.hold('options');
-    }
-
-    function stopOptionsControlsHold() {
-        controlsVisibility.release('options');
     }
 
     function clearPostCloseControlsHold() {
@@ -931,72 +797,40 @@ export function startTwitchVolumeSlider() {
         }, 0);
     }
 
-    function openVolumeOptionsPopup() {
-        clearPostCloseControlsHold();
-        ensureOptionsStyles();
-        const popup = ensureOptionsPopup();
-        if (!popup) return;
-        optionsPopupOpener = document.activeElement;
-        refreshOptionsPopupState();
-        popup.removeAttribute('hidden');
-        positionOptionsPopup(popup, true);
-        startOptionsControlsHold();
-        document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute('aria-expanded', 'true');
-        popup.focus({ preventScroll: true });
-
-        if (!optionsPopupOutsideHandler) {
-            optionsPopupOutsideHandler = (event) => {
-                const btn = document.getElementById(OPTIONS_BUTTON_ID);
-                if (popup.contains(event.target) || btn?.contains(event.target)) return;
-                if (event.target?.closest?.(TWITCH_NATIVE_SETTINGS_BUTTON_SELECTOR)) {
-                    window.setTimeout(() => closeVolumeOptionsPopup(), 0);
-                    return;
-                }
-                const clickedOutsideControls = !getTwitchPlayerControlsRoot()?.contains?.(event.target);
-                closeVolumeOptionsPopup();
-                if (clickedOutsideControls) startPostCloseControlsHold();
-            };
-            document.addEventListener('click', optionsPopupOutsideHandler, true);
+    const {
+        getOptionsPopup,
+        isOptionsPopupOpen,
+        refreshOptionsPopupState,
+        syncNormalizationStatus,
+        stopOptionsPreview,
+        closeVolumeOptionsPopup,
+        toggleVolumeOptionsPopup
+    } = createOptionsPopupController({
+        document,
+        window,
+        optionsButtonId: OPTIONS_BUTTON_ID,
+        optionsPopupId: OPTIONS_POPUP_ID,
+        ensureOptionsStyles,
+        ensurePlayerPositioning,
+        getHost: () => getVideoOverlayContainer(undefined, getPlayerContainer()),
+        beforeOpen: () => clearPostCloseControlsHold(),
+        onOpen: () => controlsVisibility.hold('options'),
+        onClose: () => controlsVisibility.release('options'),
+        onOutsideClick: (event, closePopup) => {
+            if (event.target?.closest?.(TWITCH_NATIVE_SETTINGS_BUTTON_SELECTOR)) {
+                window.setTimeout(() => closePopup(), 0);
+                return;
+            }
+            const clickedOutsideControls = !getTwitchPlayerControlsRoot()?.contains?.(event.target);
+            closePopup();
+            if (clickedOutsideControls) startPostCloseControlsHold();
+        },
+        optionsUiConfig: {
+            ...settings,
+            getNormalizationStatus: () => normalizer.getStatus(),
+            getNormalizationDetails: () => normalizer.getDetails()
         }
-        if (!optionsPopupKeyboardCleanup) {
-            optionsPopupKeyboardCleanup = bindOptionsPopupKeyboard({ document, popup, closePopup: closeVolumeOptionsPopup });
-        }
-        if (!optionsPopupRepositionHandler) {
-            optionsPopupRepositionHandler = () => positionOptionsPopup(popup);
-            window.addEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.addEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.addEventListener('scroll', optionsPopupRepositionHandler, true);
-        }
-    }
-
-    function closeVolumeOptionsPopup(restoreFocus = false) {
-        stopOptionsPreview();
-        const popup = getOptionsPopup();
-        if (popup) {
-            if (popup.contains(document.activeElement)) document.activeElement.blur();
-            popup.setAttribute('hidden', '');
-        }
-        stopOptionsControlsHold();
-        document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute('aria-expanded', 'false');
-
-        if (optionsPopupOutsideHandler) {
-            document.removeEventListener('click', optionsPopupOutsideHandler, true);
-            optionsPopupOutsideHandler = null;
-        }
-        optionsPopupKeyboardCleanup?.();
-        optionsPopupKeyboardCleanup = null;
-        if (optionsPopupRepositionHandler) {
-            window.removeEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.removeEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.removeEventListener('scroll', optionsPopupRepositionHandler, true);
-            optionsPopupRepositionHandler = null;
-        }
-        if (restoreFocus) {
-            const fallback = document.getElementById(OPTIONS_BUTTON_ID);
-            (optionsPopupOpener?.isConnected ? optionsPopupOpener : fallback)?.focus();
-        }
-        optionsPopupOpener = null;
-    }
+    });
 
     function setupNativeSettingsCloseHandler() {
         if (window.__tmTwitchVolumeNativeSettingsCloseBound) return;
@@ -1029,14 +863,6 @@ export function startTwitchVolumeSlider() {
         nativeSettingsObserver.observe(settingsBtn, { attributes: true, attributeFilter: ['aria-expanded'] });
     }
 
-    function toggleVolumeOptionsPopup() {
-        if (isOptionsPopupOpen()) {
-            closeVolumeOptionsPopup();
-        } else {
-            openVolumeOptionsPopup();
-        }
-    }
-
     function createOverlay(video, player, controlsHost) {
         // Prevent duplicates
         const existing = document.getElementById(OVERLAY_ID);
@@ -1049,65 +875,62 @@ export function startTwitchVolumeSlider() {
         const overlay = createVolumeOverlay({ document, overlayId: OVERLAY_ID });
         overlay._tmVolumeVideo = video;
         const cleanupRegistry = createCleanupRegistry();
-        const keyboardFeedback = createVolumeFeedback({ window, player });
+        const keyboardFeedback = createVolumeFeedback({ window, player, platform: 'twitch' });
         cleanupRegistry.add(() => keyboardFeedback.dispose());
 
-        let hasPointerIntent = false;
-        const markPointerIntent = () => {
-            hasPointerIntent = true;
-            window.removeEventListener('pointermove', markPointerIntent, true);
+        let slider;
+        let label;
+        const applySliderValue = (value, { preserveMute = false, markInteraction = true } = {}) => {
+            setVolume(video, value, { preserveMute });
+            const muted = preserveMute ? isMutedForDisplay(video) : isMuted(video);
+            saveMute(muted);
+            label.textContent = muted ? 'Muted' : `${value}%`;
+            updateSliderBar(slider);
+            updateVolumeIndicator(overlay, value, muted);
+            scheduleSaveVolume(value);
+            if (markInteraction) markTwitchVolumeInteraction(overlay);
         };
-        cleanupRegistry.listen(window, 'pointermove', markPointerIntent, true);
-        overlay.addEventListener('mouseenter', () => {
-            if (!hasPointerIntent) return;
-            overlay.dataset.tmHovering = 'true';
-            setOverlayExpanded(overlay, true);
-            updateOverlayOpacity(overlay);
-            releaseTwitchVolumeFocusSoon(overlay);
-        });
-        overlay.addEventListener('mouseleave', () => {
-            overlay.dataset.tmHovering = 'false';
-            collapseOverlayIfIdle(overlay);
-            updateOverlayOpacity(overlay);
-        });
-        overlay.addEventListener('focusin', () => {
-            setOverlayExpanded(overlay, true);
-            updateOverlayOpacity(overlay);
-        });
-        overlay.addEventListener('focusout', () => {
-            collapseOverlayIfIdle(overlay);
-            updateOverlayOpacity(overlay);
-        });
-        const collapseHeldSliderOnVideoClick = (event) => {
-            if (overlay.dataset.tmKeepExpanded !== 'true' || !isTwitchVideoSurfaceClick(event)) return;
-            clearExpandedHold(overlay);
-            setOverlayExpanded(overlay, false);
-        };
-        cleanupRegistry.listen(document, 'click', collapseHeldSliderOnVideoClick, true);
 
-        const { iconCell, topRow, label, tickOverlay, slider } = createVolumeControlElements({
+        let topRow;
+        ({ topRow, label, slider } = bindSharedOverlayControls({
             document,
+            window,
             overlay,
+            cleanupRegistry,
             sliderId: SLIDER_ID,
             valueLabelId: VALUE_LABEL_ID,
             makeVolumeIndicatorSvg,
             populateSliderTicks,
-            getVolumeStep
-        });
-        cleanupRegistry.add(() => tickOverlay._tmSliderTicksCleanup?.());
-        iconCell.addEventListener('mousedown', (event) => {
-            event.preventDefault();
-        });
-        iconCell.addEventListener('click', (e) => {
-            e.stopPropagation();
-            e.preventDefault();
-            markUserVolumeIntent();
-            toggleMute(video);
-            saveMute(isMuted(video));
-            setSliderFromPlayer(slider, label, video);
-            markTwitchVolumeInteraction(overlay);
-            releaseTwitchVolumeFocusSoon(overlay);
-        });
+            getVolumeStep,
+            readSteppedSliderValue,
+            setOverlayExpanded,
+            updateOverlayOpacity,
+            collapseOverlayIfIdle,
+            clearExpandedHold,
+            isVideoSurfaceClick: isTwitchVideoSurfaceClick,
+            onMouseEnter: releaseTwitchVolumeFocusSoon,
+            onMuteClick: () => {
+                markUserVolumeIntent();
+                toggleMute(video);
+                saveMute(isMuted(video));
+                setSliderFromPlayer(slider, label, video);
+                markTwitchVolumeInteraction(overlay);
+                releaseTwitchVolumeFocusSoon(overlay);
+            },
+            beforeWheelApply: markUserVolumeIntent,
+            onBeforeSliderInput: markUserVolumeIntent,
+            onAfterSliderChange: releaseTwitchVolumeFocusSoon,
+            onPointerFinish: (event, wasDragging) => {
+                if (wasDragging && event?.type !== 'blur') releaseTwitchVolumeFocusSoon(overlay);
+            },
+            finishPointerLayout: () => {
+                collapseOverlayIfIdle(overlay);
+                updateOverlayOpacity(overlay);
+            },
+            applySliderValue,
+            cancelScheduledSaveVolume,
+            saveVolume
+        }));
         topRow.style.display = 'flex';
         topRow.style.alignItems = 'center';
         topRow.style.gap = '0';
@@ -1147,17 +970,6 @@ export function startTwitchVolumeSlider() {
             syncInitialSliderState(getUnderlyingVolume(video), isMutedForDisplay(video));
         }
 
-        const applySliderValue = (value, { preserveMute = false, markInteraction = true } = {}) => {
-            setVolume(video, value, { preserveMute });
-            const muted = preserveMute ? isMutedForDisplay(video) : isMuted(video);
-            saveMute(muted);
-            label.textContent = muted ? 'Muted' : `${value}%`;
-            updateSliderBar(slider);
-            updateVolumeIndicator(overlay, value, muted);
-            scheduleSaveVolume(value);
-            if (markInteraction) markTwitchVolumeInteraction(overlay);
-        };
-
         const applyKeyboardVolumeStep = (event) => {
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
@@ -1189,10 +1001,9 @@ export function startTwitchVolumeSlider() {
 
         const applyPlayerKeyboardVolumeStep = (event) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             if (isOptionsPopupOpen()) return;
-            const target = event.target;
-            if (target instanceof window.Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+            if (isEditableTarget(event.target)) return;
             const activePlayer = getPlayerContainer(video) || player;
             if (!playerWasLastPressed && !activePlayer?.contains?.(document.activeElement)) return;
             applyKeyboardVolumeStep(event);
@@ -1208,53 +1019,18 @@ export function startTwitchVolumeSlider() {
                 } else {
                     video.pause();
                 }
+            } else if (key === 'm') {
+                markUserVolumeIntent();
+                toggleMute(video);
+                saveMute(isMuted(video));
+                setSliderFromPlayer(slider, label, video);
+                keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
             } else {
                 applyKeyboardVolumeStep({ key, preventDefault() {}, stopPropagation() {} });
             }
         };
         window.addEventListener('message', onExtensionKey);
         cleanupRegistry.add(() => window.removeEventListener('message', onExtensionKey));
-
-        cleanupRegistry.add(bindWheelVolumeStep({
-            target: iconCell,
-            slider,
-            getVolumeStep,
-            beforeApply: () => markUserVolumeIntent(),
-            applyValue: applySliderValue
-        }));
-        const rangePointer = bindRangePointerInteraction({
-            window,
-            slider,
-            overlay,
-            getVolumeStep,
-            readSteppedValue: readSteppedSliderValue,
-            snapValue: (value) => snapToStep(value, getVolumeStep()),
-            applyValue: applySliderValue,
-            setExpanded: () => setOverlayExpanded(overlay, true),
-            updateOpacity: () => updateOverlayOpacity(overlay),
-            collapseIfIdle: () => collapseOverlayIfIdle(overlay),
-            onFinish: (event, wasDragging) => {
-                if (wasDragging && event?.type !== 'blur') releaseTwitchVolumeFocusSoon(overlay);
-            },
-            finishLayout: () => {
-                collapseOverlayIfIdle(overlay);
-                updateOverlayOpacity(overlay);
-            }
-        });
-        cleanupRegistry.add(() => rangePointer.dispose());
-
-        slider.addEventListener('input', () => {
-            markUserVolumeIntent();
-            applySliderValue(rangePointer.readPressAwareValue());
-        });
-
-        slider.addEventListener('change', () => {
-            markUserVolumeIntent();
-            applySliderValue(readSteppedSliderValue(slider));
-            cancelScheduledSaveVolume();
-            saveVolume(Number(slider.value) || 0);
-            releaseTwitchVolumeFocusSoon(overlay);
-        });
 
         // Sync slider UI and persist volume on native changes. In replace-native
         // mode, the custom controls own volume and unmarked player writes are resets.
@@ -1322,12 +1098,19 @@ export function startTwitchVolumeSlider() {
         cleanupRegistry.add(bindNativeVolumeInput({ window, video, player, selector: '[data-a-target="player-volume-slider"]', excludeSelector: '[data-a-target="player-mute-unmute-button"]', normalizer,
             onChange: () => { markUserVolumeIntent(); saveMute(isMuted(video)); onVideoVolumeChange(); } }));
         const onNativeMuteInput = event => {
-            if (isOptionsPopupOpen() || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (isOptionsPopupOpen() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             const target = event.target;
-            if (!(target instanceof window.Element) || target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+            if (!(target instanceof window.Element) || isEditableTarget(target)) return;
             const activePlayer = getPlayerContainer(video) || player;
             const muteButton = event.type === 'click' && target.closest('[data-a-target="player-mute-unmute-button"]') && activePlayer.contains(target);
-            const muteKey = event.type === 'keydown' && event.key.toLowerCase() === 'm';
+            const isMuteKey = event.type === 'keydown' && event.key.toLowerCase() === 'm';
+            if (isMuteKey && event.repeat) {
+                // Suppress held M repeats before Twitch's native shortcut can strobe mute.
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
+            const muteKey = isMuteKey && !event.repeat;
             if (!muteButton && !muteKey) return;
             const before = isMuted(video);
             markUserVolumeIntent();
@@ -1338,9 +1121,11 @@ export function startTwitchVolumeSlider() {
                 if (muteKey && before !== isMuted(video)) keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
             }, 0);
         };
-        for (const type of ['click', 'keydown']) document.addEventListener(type, onNativeMuteInput, true);
+        window.addEventListener('keydown', onNativeMuteInput, true);
+        document.addEventListener('click', onNativeMuteInput, true);
         cleanupRegistry.add(() => {
-            for (const type of ['click', 'keydown']) document.removeEventListener(type, onNativeMuteInput, true);
+            window.removeEventListener('keydown', onNativeMuteInput, true);
+            document.removeEventListener('click', onNativeMuteInput, true);
         });
 
         const onLayoutChange = () => {
@@ -1364,7 +1149,7 @@ export function startTwitchVolumeSlider() {
             if (isOverlayInteractionFocused(overlay)) return;
             placeOverlay(overlay, activePlayer, getTwitchControlsHost(activePlayer));
         };
-        window.addEventListener('resize', onLayoutChange);
+        activeOverlayLayoutHandler = onLayoutChange;
         const controlsObserver = new MutationObserver(onLayoutChange);
         const controlsRootForLayout = getTwitchPlayerControlsRoot(player);
         const controlsForLayout = getTwitchPlayerControlsSection(player);
@@ -1382,8 +1167,8 @@ export function startTwitchVolumeSlider() {
         updateSliderThickness(overlay);
 
         const cleanup = () => {
+            if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
             video.removeEventListener('volumechange', onVideoVolumeChange);
-            window.removeEventListener('resize', onLayoutChange);
             document.removeEventListener('keydown', applyPlayerKeyboardVolumeStep, true);
             document.removeEventListener('pointerdown', trackLastPressedArea, true);
             controlsObserver.disconnect();
@@ -1403,6 +1188,7 @@ export function startTwitchVolumeSlider() {
 
     function disposeActiveOverlay() {
         normalizer.bind(null);
+        flushScheduledSaveVolume();
         stopOptionsPreview();
         cancelDelayedFirstAttachRestore();
         overlayLifecycle.dispose();
@@ -1488,12 +1274,6 @@ export function startTwitchVolumeSlider() {
         return document.body;
     }
 
-    function mutationAddsVideo(mutations) {
-        return mutations.some((mutation) => [...mutation.addedNodes].some((node) =>
-            node.nodeName === 'VIDEO' || !!node.querySelector?.('video')
-        ));
-    }
-
     let lastAttach = 0;
     const ATTACH_COOLDOWN_MS = 1000;
     let attachFrame = 0;
@@ -1505,21 +1285,46 @@ export function startTwitchVolumeSlider() {
         if (attachSliderIfPossible()) lastAttach = Date.now();
     }
 
+    const ATTACH_IGNORED_SELECTOR = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
+    const ATTACH_PLAYER_SELECTOR = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
+    const ATTACH_PLAYER_OR_VIDEO_SELECTOR = `${ATTACH_PLAYER_SELECTOR},video`;
+
+    function nodeListContainsPlayerOrVideo(nodes) {
+        for (const node of nodes) {
+            if (node.nodeType === 1 && (node.matches(ATTACH_PLAYER_OR_VIDEO_SELECTOR) || node.querySelector(ATTACH_PLAYER_OR_VIDEO_SELECTOR))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function handleAttachObserverMutations(mutations) {
-        syncTwitchAudioCompatibility(window, getVideoElement(), mutations);
-        // The body observer also discovers whole-player replacements. Chat and
-        // our own slider/status updates do not require player layout or settings.
-        const playerSelector = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
-        const relevant = mutations.some(({ target, addedNodes, removedNodes }) => {
-            if (!addedNodes.length && !removedNodes.length) return false;
-            if (target.nodeType === 1 && target.closest('#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback]')) return false;
-            if (target.nodeType === 1 && target.closest(playerSelector)) return true;
-            return [...addedNodes, ...removedNodes].some(node => node.nodeType === 1 &&
-                (node.matches(playerSelector + ',video') || node.querySelector(playerSelector + ',video')));
-        });
+        // The body observer also discovers whole-player replacements. Filter out
+        // chat and our own slider/status updates once before scanning controls.
+        let filtered = null;
+        for (const mutation of mutations) {
+            if (!mutation.addedNodes.length && !mutation.removedNodes.length) continue;
+            if (mutation.target.nodeType === 1 && mutation.target.closest(ATTACH_IGNORED_SELECTOR)) continue;
+            if (!filtered) filtered = [];
+            filtered.push(mutation);
+        }
+        if (!filtered) return;
+
+        syncTwitchAudioCompatibility(window, getVideoElement(), filtered);
+        let relevant = false;
+        for (const { target, addedNodes, removedNodes } of filtered) {
+            if (target.nodeType === 1 && target.closest(ATTACH_PLAYER_SELECTOR)) {
+                relevant = true;
+                break;
+            }
+            if (nodeListContainsPlayerOrVideo(addedNodes) || nodeListContainsPlayerOrVideo(removedNodes)) {
+                relevant = true;
+                break;
+            }
+        }
         if (!relevant) return;
 
-        const videoAdded = mutationAddsVideo(mutations);
+        const videoAdded = mutationAddsVideo(filtered);
         if (videoAdded && isOverlayEnabled() && isNormalizationEnabled()) {
             resetVideoElement();
             const video = getVideoElement();
@@ -1551,57 +1356,26 @@ export function startTwitchVolumeSlider() {
         });
     }
 
+    const attachObserverController = createAttachObserverController({
+        document,
+        window,
+        getRoot: getAttachObserverRoot,
+        onMutations: handleAttachObserverMutations,
+        onRootAttached: () => injectVolumeOptionsButton(),
+        onBootstrapReady: () => attachSliderIfPossible(),
+        attemptAttach: attachSliderIfPossible,
+        maxAttempts: 20,
+        retryMs: 500
+    });
+
     function disconnectAttachObserver() {
         window.cancelAnimationFrame(attachFrame);
         window.clearTimeout(trailingAttachTimer);
         attachFrame = trailingAttachTimer = 0;
-        attachObserver?.disconnect();
-        attachObserver = null;
-        attachObserverTarget = null;
-        attachBootstrapObserver?.disconnect();
-        attachBootstrapObserver = null;
+        attachObserverController.disconnectAttachObserver();
     }
 
-    function ensureAttachObserver() {
-        if (!window.MutationObserver) return;
-        const root = getAttachObserverRoot();
-        if (!root) return;
-
-        attachBootstrapObserver?.disconnect();
-        attachBootstrapObserver = null;
-
-        if (attachObserverTarget === root) return;
-        attachObserver?.disconnect();
-        attachObserverTarget = root;
-        attachObserver = new MutationObserver(handleAttachObserverMutations);
-        attachObserver.observe(root, { childList: true, subtree: true });
-        injectVolumeOptionsButton();
-    }
-
-    function setupAttachObserver() {
-        if (!window.MutationObserver) return;
-        ensureAttachObserver();
-        if (attachObserverTarget || attachBootstrapObserver) return;
-
-        const bootstrapRoot = document.body || document.documentElement;
-        if (!bootstrapRoot) return;
-        attachBootstrapObserver = new MutationObserver(() => {
-            if (!getAttachObserverRoot()) return;
-            ensureAttachObserver();
-            attachSliderIfPossible();
-        });
-        attachBootstrapObserver.observe(bootstrapRoot, { childList: true, subtree: true });
-    }
-
-    function setupInitialAttempts() {
-        const maxAttempts = 20;
-        const delayMs = 500;
-        const attemptAttach = (attempt) => {
-            if (attachSliderIfPossible() || attempt >= maxAttempts) return;
-            window.setTimeout(() => attemptAttach(attempt + 1), delayMs);
-        };
-        attemptAttach(0);
-    }
+    const { ensureAttachObserver, setupAttachObserver, setupInitialAttempts } = attachObserverController;
 
     function setupPlayerBoundaryResizeHandler() {
         window.addEventListener('resize', () => {
@@ -1611,8 +1385,9 @@ export function startTwitchVolumeSlider() {
                 resetVideoElement();
                 attachSliderIfPossible();
                 applyNativeVolumeVisibility();
+                activeOverlayLayoutHandler?.();
             });
-        }, true);
+        }, { capture: true, passive: true });
     }
 
     function setupNavigationHandler() {

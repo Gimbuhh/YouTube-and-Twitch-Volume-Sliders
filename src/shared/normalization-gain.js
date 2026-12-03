@@ -7,22 +7,40 @@ export const NORMALIZATION_PROFILE = Object.freeze({
 
 export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu) {
   const history = [];
+  const ordered = [];
   const targetPower = 10 ** ((NORMALIZATION_PROFILE.targetLufs + .691) / 10);
   const energyCeiling = targetPower * 10 ** (energyHeadroomLu / 10);
-  let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0;
+  const maxBoostGain = 10 ** (6 / 20);
+  let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0, historyDuration = 0;
+  function insertOrdered(entry) {
+    let low = 0, high = ordered.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (ordered[mid].power <= entry.power) low = mid + 1;
+      else high = mid;
+    }
+    ordered.splice(low, 0, entry);
+  }
   return {
     setSelected(value) { selected = Math.max(0, Math.min(1, value)); },
-    getProgrammeGain() { return selected > 0 ? Math.min(waiting ? startupGain : programmeGain, 1 / selected) : 0; },
+    getProgrammeGain() { return selected <= 0 ? 0 : Math.min(waiting ? startupGain : programmeGain, 1 / selected); },
     frame(frame) {
       // Decoded AAC noise at -123 dBFS is not a meaningful first measurement.
       if (waiting && (frame.rawPower < 1e-9 || frame.power < 1e-9)) return;
       waiting = false; time += frame.duration;
-      while (history.length && history[0].time <= time - 3) history.shift();
+      while (history.length && history[0].time <= time - 3) {
+        const expired = history.shift();
+        historyDuration = Math.max(0, historyDuration - expired.duration);
+        const index = ordered.indexOf(expired);
+        if (index !== -1) ordered.splice(index, 1);
+      }
       // Silence must not relax the held reference or invite a boost.
       if (frame.rawPower < .0001 || frame.power <= 0) return;
-      history.push({ time, power: frame.power, duration: frame.duration });
-      const ordered = history.slice().sort((a, b) => a.power - b.power);
-      const duration = history.reduce((sum, item) => sum + item.duration, 0);
+      const entry = { time, power: frame.power, duration: frame.duration };
+      history.push(entry);
+      historyDuration += entry.duration;
+      insertOrdered(entry);
+      const duration = historyDuration;
       let cumulative = 0, reference = 0;
       for (const item of ordered) {
         cumulative += item.duration;
@@ -37,7 +55,7 @@ export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZA
         : referenceHold * 10 ** (-.5 * frame.duration / 10);
       if (duration >= 1) referenceHold = Math.max(referenceHold, reference);
       reference = Math.max(reference, referenceHold);
-      let desired = Math.min(1 / selected, 10 ** (6 / 20), Math.max(.1, Math.sqrt(targetPower / reference)));
+      let desired = Math.min(1 / selected, maxBoostGain, Math.max(.1, Math.sqrt(targetPower / reference)));
       if (!referenceHold) desired = Math.min(1, desired);
       if (desired < programmeGain) programmeGain = desired;
       else {

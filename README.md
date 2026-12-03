@@ -57,7 +57,7 @@ The control and settings screenshots come from the built userscripts in local pl
 
 Download: [GitHub Releases](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases)
 
-Install version **3.0.1**: [YouTube userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/download/v3.0.1/YouTube.Volume.Slider.3.0.1.user.js) or [Twitch userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/download/v3.0.1/Twitch.Volume.Slider.3.0.1.user.js). Approve the install prompt in your userscript manager, then reload the video page.
+Install version **3.1**: [YouTube userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/download/v3.1/YouTube.Volume.Slider.3.1.user.js) or [Twitch userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/download/v3.1/Twitch.Volume.Slider.3.1.user.js). Approve the install prompt in your userscript manager, then reload the video page.
 
 ### Tampermonkey Setup
 
@@ -70,12 +70,12 @@ Install version **3.0.1**: [YouTube userscript](https://github.com/Gimbuhh/YouTu
 - Compact control that expands to a full range slider
 - Optional native-control replacement and persistent volume settings
 - Opt-in loudness normalization for supported browsers and streams
-- Configurable 1%, 2%, 5%, or 10% adjustment steps for dragging and scrolling
+- Configurable 1%, 2%, 5%, or 10% adjustment steps for dragging and scrolling across the volume pill (hold `Shift` for 1% fine control)
 - Adaptive slider marks with easy-to-press 10% targets at fine adjustment steps
 - Consistent 5% Arrow Up and Arrow Down volume changes
 - On-video volume percentages and Muted/Unmuted feedback for the M shortcut
 - Adjustable on-video slider size for larger remote-control displays
-- Mute-safe restoration across reloads and single-page navigation
+- Mute-safe restoration across reloads, YouTube `/live/` URLs, single-page navigation, and open tabs
 - Keyboard and screen-reader accessible mute and options controls
 - Site-specific YouTube and Twitch adapters backed by shared UI and lifecycle code
 
@@ -94,7 +94,7 @@ Options opens with the menu focused. Press Tab to enter the first setting, or Sh
 
 ## Volume adjustment
 
-The **Adjustment step** option controls slider dragging and scrolling on the circular volume control. The selected value is saved separately for YouTube and Twitch.
+The **Adjustment step** option controls slider dragging and scrolling on the volume pill. The selected value is saved separately for YouTube and Twitch.
 
 Small trackpad movements accumulate before changing volume; normal mouse-wheel input keeps one selected step per event. Browser zoom gestures pass through the circular control without adjusting volume.
 
@@ -107,7 +107,7 @@ Small trackpad movements accumulate before changing volume; normal mouse-wheel i
 
 With the 1% or 2% setting, pressing on or close to a taller mark selects that 10% value directly. Moving the grabber still uses the selected fine step. Arrow Up and Arrow Down remain fixed at 5% whenever the custom volume control handles them, independent of the adjustment-step setting.
 
-The Twitch script also runs a small keyboard relay in Twitch's official extension frames (`*.ext-twitch.tv`). This keeps Space and volume arrows working when an extension overlay has focus. Text fields, buttons, and keys handled by the extension keep their normal behavior; audio analysis runs only in the player page.
+The Twitch script also runs a small keyboard relay in Twitch's official extension frames (`*.ext-twitch.tv`). This keeps Space, M mute, and volume arrows working when an extension overlay has focus. Text fields, buttons, and keys handled by the extension keep their normal behavior; audio analysis runs only in the player page.
 
 ## Loudness normalization
 
@@ -115,7 +115,7 @@ The Twitch script also runs a small keyboard relay in Twitch's official extensio
 
 Enable it in **Volume Slider Options → General → Audio → Auto-normalize volume**. It starts off and saves separately for YouTube and Twitch.
 
-- **Status:** A waveform icon shows it’s on. Under Audio, **Selected** is your chosen volume and **Output** is the adjusted level.
+- **Status:** A waveform icon shows it’s on and reports live output on hover. **Selected** versus **Output** shows the adjusted level.
 - **Limits:** It adds a small audio delay and won’t make every source equally loud. If unavailable, ordinary playback continues at your chosen volume.
 - **Privacy:** Audio stays on your device, with no microphone access, recording, or uploads.
 
@@ -136,22 +136,22 @@ npm is the repository's only supported package manager.
 npm ci
 npm run browsers:install
 npm run check
-npm run release -- 2.5
+npm run release -- 3.1
 ```
 
-Edit canonical code under `src/`; never edit `dist/` or archives manually. `dist/` is generated, `archive/legacy/` preserves historical releases, and `archive/releases/` contains immutable packaged releases. See [architecture](docs/architecture.md), [testing](docs/testing.md), [releasing](docs/releasing.md), and [contributing](CONTRIBUTING.md).
+Edit canonical code under `src/`; never edit `dist/` manually. `dist/` is deterministically generated from `src/`, and historical releases are published on GitHub Releases and preserved in Git tags. See [architecture](docs/architecture.md), [testing](docs/testing.md), [releasing](docs/releasing.md), and [contributing](CONTRIBUTING.md).
 
 Full verification requires Google Chrome, the isolated Firefox test build, and FFmpeg. `npm test` and `npm run check` include both browsers by default; use `npm run check:core` for a quick browser-independent development check.
 
-The userscripts and this repository are made and maintained with Codex.
+The userscripts and this repository are made and maintained with AI.
 
 `node_modules/` is machine-local and intentionally excluded. Recreate it with `npm ci` and the frozen lockfile instead of copying it between Windows and macOS; npm installs native packages for the current machine.
 
 ## Releases
 
-Every release contains the standalone `.user.js` files available for that version and matching release notes. The maintained history is recorded in the [changelog](CHANGELOG.md), and the evidence-based [version history](docs/version-history.md) covers original pre-project builds preserved under `archive/legacy/`.
+Every release contains the standalone `.user.js` files available for that version and matching release notes. The maintained history is recorded in the [changelog](CHANGELOG.md), and the evidence-based [version history](docs/version-history.md) covers original pre-project builds published on GitHub Releases.
 
-Pull requests and pushes run the full check on Windows. A version tag such as `v2.5` runs the checks again and publishes both verified scripts as GitHub Release assets. See [releasing](docs/releasing.md) for the maintainer workflow.
+Pull requests and pushes run the core and Chrome checks on Windows and the Firefox suite on Linux. Pushing a version tag such as `v3.1` reruns both browser suites and publishes both verified scripts as GitHub Release assets. See [releasing](docs/releasing.md) for the maintainer workflow.
 
 ## Contributing
 

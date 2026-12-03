@@ -261,3 +261,19 @@ test('write failures and detachment still release analysis resources',async t=>{
   f.video.remove();await f.advance();assert.equal(f.normalizer.isBoundTo(f.video),false);assert.equal(f.timers.size,0);
   assert.ok(f.audio.streams.every(stream=>stream.getTracks().every(track=>track.readyState==='ended')));
 });
+
+test('settled paused playback skips background reads and healthy gestures do not poll', async t => {
+  const f = fixture(t); await f.start();
+  const readsBeforeGesture = f.reads;
+  f.document.dispatchEvent(new f.window.KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+  f.document.dispatchEvent(new f.window.MouseEvent('pointerdown', { bubbles: true }));
+  assert.equal(f.reads, readsBeforeGesture, 'healthy running playback skips gesture watchdog checks');
+  f.audio.paused = true; f.video.dispatchEvent(new f.window.Event('pause'));
+  await f.advance(.5);
+  const readsWhilePaused = f.reads;
+  await f.advance(3);
+  assert.equal(f.reads, readsWhilePaused, 'settled paused playback performs zero background volume reads');
+  f.audio.paused = false; f.video.dispatchEvent(new f.window.Event('play'));
+  await f.advance(.1);
+  assert.equal(f.normalizer.getStatus(), 'Active');
+});

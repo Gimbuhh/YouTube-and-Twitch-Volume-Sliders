@@ -118,7 +118,7 @@ try {
       const artwork = await indicator.innerHTML();
       assert.equal(await indicator.textContent(), '');
       assert.equal(await indicator.getAttribute('title'), null);
-      assert.equal(await indicator.getAttribute('data-tm-tooltip'), 'Auto-normalize volume is on');
+      assert.match(await indicator.getAttribute('data-tm-tooltip'), /^Auto-normalize: Output \d+% · Selected 30%$/);
       assert.equal(await indicator.locator('text, animate, animateTransform').count(), 0);
       assert.match(await mute.getAttribute('aria-describedby'), /normalization-description/);
 
@@ -199,6 +199,7 @@ try {
       }
       await page.locator('#tm-volume-options-button').click();
       await page.waitForFunction(() => document.querySelector('#tm-volume-options-normalization-details')?.textContent.includes('Output 17% · Selected 30%'));
+      const activeFeedbackHeight = await page.locator('.tm-volume-options-normalization-feedback').evaluate(el => Math.round(el.getBoundingClientRect().height));
       const statusSession = await context.newCDPSession(page);
       try {
         for (const zoom of [0.5, 0.67, 1, 1.25, 1.5, 2]) {
@@ -244,6 +245,8 @@ try {
       await page.evaluate(() => { window.__iconAudio.paused = true; });
       await page.locator('#tm-volume-options-button').click();
       await page.waitForFunction(() => document.querySelector('#tm-volume-options-normalization-status').textContent === 'Waiting for playback');
+      const pausedFeedbackHeight = await page.locator('.tm-volume-options-normalization-feedback').evaluate(el => Math.round(el.getBoundingClientRect().height));
+      assert.equal(pausedFeedbackHeight, activeFeedbackHeight, `${platform}: normalization status card keeps stable height without step-jumping between 1-line and 3-line states`);
       assert.equal(await indicator.isVisible(), true, 'pause keeps the enabled indication');
       assert.match(await mute.getAttribute('aria-describedby'), /normalization-description/);
       await page.evaluate(() => { window.__iconAudio.paused = false; });

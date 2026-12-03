@@ -33,15 +33,27 @@ export function getVolumeTickInterval(step) {
 export function createVolumePersistence({ window, storage, storageKey, debounceMs, getVolumeStep }) {
   let saveTimer = 0;
   let scheduledVolume = 0;
+  let sessionVolume = null;
+  let hasUnsavedSessionVolume = false;
 
   function getSavedVolume() {
+    if (hasUnsavedSessionVolume) return sessionVolume;
+    if (!storage?.getItem) return sessionVolume;
     try {
       const saved = storage.getItem(storageKey);
-      if (saved === null) return null;
+      if (saved === null || saved === undefined) {
+        sessionVolume = null;
+        return null;
+      }
       const value = Math.min(100, Math.max(0, Number.parseInt(saved, 10)));
-      return Number.isNaN(value) ? null : value;
+      if (Number.isNaN(value)) {
+        sessionVolume = null;
+        return null;
+      }
+      sessionVolume = value;
+      return value;
     } catch {
-      return null;
+      return sessionVolume;
     }
   }
 
@@ -52,7 +64,14 @@ export function createVolumePersistence({ window, storage, storageKey, debounceM
   }
 
   function saveVolume(value) {
-    try { storage.setItem(storageKey, String(Math.round(value))); } catch { /* storage may be unavailable */ }
+    const rounded = Math.round(clampVolume(value));
+    sessionVolume = rounded;
+    hasUnsavedSessionVolume = true;
+    try {
+      if (!storage?.setItem) return;
+      storage.setItem(storageKey, String(rounded));
+      hasUnsavedSessionVolume = false;
+    } catch { /* retain in-memory fallback for this session */ }
   }
 
   function cancelScheduledSaveVolume() {
@@ -74,4 +93,36 @@ export function createVolumePersistence({ window, storage, storageKey, debounceM
   }
 
   return { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume };
+}
+
+export function createMutePersistence({ storage, storageKey }) {
+  let sessionMute = null;
+  let hasUnsavedSessionMute = false;
+
+  function readSavedMute() {
+    if (hasUnsavedSessionMute) return sessionMute;
+    if (!storage?.getItem) return sessionMute;
+    try {
+      const saved = storage.getItem(storageKey);
+      if (saved === 'true') { sessionMute = true; return true; }
+      if (saved === 'false') { sessionMute = false; return false; }
+      sessionMute = null;
+      return null;
+    } catch {
+      return sessionMute;
+    }
+  }
+
+  function saveMute(muted) {
+    const next = !!muted;
+    sessionMute = next;
+    hasUnsavedSessionMute = true;
+    try {
+      if (!storage?.setItem) return;
+      storage.setItem(storageKey, next ? 'true' : 'false');
+      hasUnsavedSessionMute = false;
+    } catch { /* retain in-memory fallback for this session */ }
+  }
+
+  return { readSavedMute, saveMute };
 }

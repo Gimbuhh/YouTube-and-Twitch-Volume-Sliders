@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVolumePersistence } from '../../src/shared/volume.js';
+import { createMutePersistence, createVolumePersistence } from '../../src/shared/volume.js';
 
 test('volume persistence owns custom-step snapping, debounce cancellation, and saved parsing', () => {
   const values=new Map([['volume','35']]); let pending=null; let cleared=0;
@@ -25,4 +25,23 @@ test('volume persistence owns custom-step snapping, debounce cancellation, and s
   assert.equal(values.get('volume'),'75','a consumed save cannot be flushed again');
   persistence.scheduleSaveVolume(80); persistence.cancelScheduledSaveVolume(); persistence.flushScheduledSaveVolume();
   assert.equal(values.get('volume'),'75','explicit cancellation discards the pending save');
+});
+
+test('volume and mute persistence fall back to session memory when storage is blocked', () => {
+  const window = { setTimeout: fn => { fn(); return 1; }, clearTimeout: () => {} };
+  const brokenStorage = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('denied'); }
+  };
+  const vol = createVolumePersistence({ window, storage: brokenStorage, storageKey: 'v', debounceMs: 10, getVolumeStep: () => 1 });
+  assert.equal(vol.getSavedVolume(), null);
+  vol.saveVolume(42);
+  assert.equal(vol.getSavedVolume(), 42);
+
+  const mute = createMutePersistence({ storage: null, storageKey: 'm' });
+  assert.equal(mute.readSavedMute(), null);
+  mute.saveMute(true);
+  assert.equal(mute.readSavedMute(), true);
+  mute.saveMute(false);
+  assert.equal(mute.readSavedMute(), false);
 });

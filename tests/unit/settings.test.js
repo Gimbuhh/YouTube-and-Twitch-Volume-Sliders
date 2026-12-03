@@ -108,3 +108,34 @@ test('volume clamping, custom steps, and adaptive tick intervals', () => {
   assert.equal(getVolumeTickInterval(5), 5);
   assert.equal(getVolumeTickInterval(10), 10);
 });
+
+test('legacy cleanup keys are removed on init and external storage sync updates normalization', () => {
+  const values = new Map([['legacy-a', 'false'], ['legacy-b', 'native']]);
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key)
+  };
+  let normChanges = 0;
+  let externalChanges = 0;
+  const settings = createVolumeSettings({
+    document: { getElementById: () => null },
+    storage,
+    userSettings: {},
+    overlayId: 'overlay',
+    keys: { normalization: 'norm', step: 'step' },
+    legacyCleanupKeys: ['legacy-a', 'legacy-b'],
+    defaults: {},
+    onNormalizationChanged: () => normChanges++,
+    onExternalChange: () => externalChanges++
+  });
+  assert.equal(values.has('legacy-a'), false);
+  assert.equal(values.has('legacy-b'), false);
+  assert.equal(settings.isNormalizationEnabled(), false);
+
+  values.set('norm', 'true');
+  settings.syncFromStorage('norm');
+  assert.equal(settings.isNormalizationEnabled(), true);
+  assert.equal(normChanges, 1);
+  assert.equal(externalChanges, 1);
+});

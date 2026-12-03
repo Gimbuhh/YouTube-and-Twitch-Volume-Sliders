@@ -573,7 +573,7 @@ for (const config of platforms) {
     assert.equal(indicator.hidden, false);
     assert.equal(indicator.textContent, '');
     assert.equal(indicator.title, '');
-    assert.equal(indicator.dataset.tmTooltip, 'Auto-normalize volume is on');
+    assert.match(indicator.dataset.tmTooltip, /^Auto-normalize: Output \d+% · Selected 50%$/);
     const artwork = indicator.innerHTML;
     assert.equal(slider.value, '50');
     assert.match(icon.getAttribute('aria-describedby'), /normalization-description/);

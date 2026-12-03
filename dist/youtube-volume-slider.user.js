@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Volume Slider
 // @namespace    https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders
-// @version      3.0.1
+// @version      3.1
 // @description  Compact YouTube volume controls with optional automatic volume normalization.
 // @author       Gimbuhh (Made using AI)
 // @icon         https://www.youtube.com/favicon.ico
@@ -113,7 +113,11 @@
       return root;
     }
     function hide() {
+      if (!showTimer && !observer && !tooltip && !target) {
+        return;
+      }
       window2.clearTimeout(showTimer);
+      showTimer = null;
       observer?.disconnect();
       observer = null;
       tooltip?.remove();
@@ -164,9 +168,18 @@
       tooltip.style.left = `${left}px`;
       tooltip.style.top = `${below ? (anchor.bottom - originY) / sy + 10 : above}px`;
       tooltip.style.setProperty("--tm-tooltip-arrow-x", `${Math.max(8, Math.min(width - 8, center - left))}px`);
-      observer = new window2.MutationObserver(() => {
-        if (!getVisiblePlayer(target) || tooltip.textContent !== target.dataset.tmTooltip) {
+      const ignoredYoutubeProgressSelector = ".ytp-progress-bar-container, .ytp-time-display";
+      observer = new window2.MutationObserver((mutations) => {
+        if (platform === "youtube" && mutations.every((mutation) => mutation.type === "attributes" && mutation.attributeName === "style" && mutation.target.nodeType === 1 && mutation.target.closest?.(ignoredYoutubeProgressSelector))) {
+          return;
+        }
+        if (!getVisiblePlayer(target)) {
           hide();
+          return;
+        }
+        const nextText = target.dataset.tmTooltip;
+        if (tooltip.textContent !== nextText) {
+          tooltip.textContent = nextText;
         }
       });
       observer.observe(root, {
@@ -200,10 +213,20 @@
       if (event.pointerType === "touch") {
         return;
       }
-      const element = event.target.closest?.(selector);
+      const eventTarget = event.target;
+      if (!eventTarget || eventTarget.nodeType !== 1) {
+        return;
+      }
+      if (!target && platform === "youtube") {
+        const player = document2.getElementById("movie_player");
+        if (player && !player.contains(eventTarget)) {
+          return;
+        }
+      }
+      const element = eventTarget.closest?.(selector);
       if (element) {
         enter(element, platform === "youtube" ? 0 : 200);
-      } else if (target && !target.contains(event.target)) {
+      } else if (target && !target.contains(eventTarget)) {
         hide();
       }
     }, true);
@@ -233,11 +256,14 @@
       }
     }, true);
     window2.addEventListener("scroll", (event) => {
+      if (!target && !showTimer) {
+        return;
+      }
       if (event.target === document2 || event.target === window2 || event.target.contains?.(target)) {
         hide();
       }
-    }, true);
-    window2.addEventListener("resize", hide);
+    }, { capture: true, passive: true });
+    window2.addEventListener("resize", hide, { passive: true });
     document2.addEventListener("fullscreenchange", hide);
   }
 
@@ -270,14 +296,26 @@
   function createVolumePersistence({ window: window2, storage, storageKey, debounceMs, getVolumeStep }) {
     let saveTimer = 0;
     let scheduledVolume = 0;
+    let sessionVolume = null;
+    let hasUnsavedSessionVolume = false;
     function getSavedVolume() {
+      if (hasUnsavedSessionVolume) return sessionVolume;
+      if (!storage?.getItem) return sessionVolume;
       try {
         const saved = storage.getItem(storageKey);
-        if (saved === null) return null;
+        if (saved === null || saved === void 0) {
+          sessionVolume = null;
+          return null;
+        }
         const value = Math.min(100, Math.max(0, Number.parseInt(saved, 10)));
-        return Number.isNaN(value) ? null : value;
+        if (Number.isNaN(value)) {
+          sessionVolume = null;
+          return null;
+        }
+        sessionVolume = value;
+        return value;
       } catch {
-        return null;
+        return sessionVolume;
       }
     }
     function readSteppedSliderValue(slider) {
@@ -286,8 +324,13 @@
       return value;
     }
     function saveVolume(value) {
+      const rounded = Math.round(clampVolume(value));
+      sessionVolume = rounded;
+      hasUnsavedSessionVolume = true;
       try {
-        storage.setItem(storageKey, String(Math.round(value)));
+        if (!storage?.setItem) return;
+        storage.setItem(storageKey, String(rounded));
+        hasUnsavedSessionVolume = false;
       } catch {
       }
     }
@@ -307,6 +350,41 @@
       saveVolume(scheduledVolume);
     }
     return { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume };
+  }
+  function createMutePersistence({ storage, storageKey }) {
+    let sessionMute = null;
+    let hasUnsavedSessionMute = false;
+    function readSavedMute() {
+      if (hasUnsavedSessionMute) return sessionMute;
+      if (!storage?.getItem) return sessionMute;
+      try {
+        const saved = storage.getItem(storageKey);
+        if (saved === "true") {
+          sessionMute = true;
+          return true;
+        }
+        if (saved === "false") {
+          sessionMute = false;
+          return false;
+        }
+        sessionMute = null;
+        return null;
+      } catch {
+        return sessionMute;
+      }
+    }
+    function saveMute(muted) {
+      const next = !!muted;
+      sessionMute = next;
+      hasUnsavedSessionMute = true;
+      try {
+        if (!storage?.setItem) return;
+        storage.setItem(storageKey, next ? "true" : "false");
+        hasUnsavedSessionMute = false;
+      } catch {
+      }
+    }
+    return { readSavedMute, saveMute };
   }
 
   // src/shared/lufs-meter.js
@@ -372,7 +450,6 @@
             let raw = rawEnergy[channel], energy = frameEnergy[channel], attack = attackEnergy[channel];
             for (let index = offset; index < end; index++) {
               const value = input[index];
-              if (!Number.isFinite(value)) throw new RangeError("Invalid audio sample");
               raw += value * value;
               const filtered = s0 * value + z0;
               z0 = s1 * value - sa1 * filtered + z1;
@@ -384,6 +461,7 @@
               energy += power2;
               if (trackingAttack) attack += power2;
             }
+            if (!Number.isFinite(raw) || !Number.isFinite(energy)) throw new RangeError("Invalid audio sample");
             state[0] = z0;
             state[1] = z1;
             state[2] = z2;
@@ -451,25 +529,43 @@
   });
   function createProgrammeState(selected = 0.3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu) {
     const history = [];
+    const ordered = [];
     const targetPower = 10 ** ((NORMALIZATION_PROFILE.targetLufs + 0.691) / 10);
     const energyCeiling = targetPower * 10 ** (energyHeadroomLu / 10);
-    let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0;
+    const maxBoostGain = 10 ** (6 / 20);
+    let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0, historyDuration = 0;
+    function insertOrdered(entry) {
+      let low = 0, high = ordered.length;
+      while (low < high) {
+        const mid = low + high >> 1;
+        if (ordered[mid].power <= entry.power) low = mid + 1;
+        else high = mid;
+      }
+      ordered.splice(low, 0, entry);
+    }
     return {
       setSelected(value) {
         selected = Math.max(0, Math.min(1, value));
       },
       getProgrammeGain() {
-        return selected > 0 ? Math.min(waiting ? startupGain : programmeGain, 1 / selected) : 0;
+        return selected <= 0 ? 0 : Math.min(waiting ? startupGain : programmeGain, 1 / selected);
       },
       frame(frame) {
         if (waiting && (frame.rawPower < 1e-9 || frame.power < 1e-9)) return;
         waiting = false;
         time += frame.duration;
-        while (history.length && history[0].time <= time - 3) history.shift();
+        while (history.length && history[0].time <= time - 3) {
+          const expired = history.shift();
+          historyDuration = Math.max(0, historyDuration - expired.duration);
+          const index = ordered.indexOf(expired);
+          if (index !== -1) ordered.splice(index, 1);
+        }
         if (frame.rawPower < 1e-4 || frame.power <= 0) return;
-        history.push({ time, power: frame.power, duration: frame.duration });
-        const ordered = history.slice().sort((a, b) => a.power - b.power);
-        const duration = history.reduce((sum, item) => sum + item.duration, 0);
+        const entry = { time, power: frame.power, duration: frame.duration };
+        history.push(entry);
+        historyDuration += entry.duration;
+        insertOrdered(entry);
+        const duration = historyDuration;
         let cumulative = 0, reference = 0;
         for (const item of ordered) {
           cumulative += item.duration;
@@ -483,7 +579,7 @@
         referenceHold = recovering && referenceHold > targetPower ? Math.max(targetPower, referenceHold * 10 ** (-NORMALIZATION_PROFILE.referenceDecayLuPerSecond * frame.duration / 10)) : referenceHold * 10 ** (-0.5 * frame.duration / 10);
         if (duration >= 1) referenceHold = Math.max(referenceHold, reference);
         reference = Math.max(reference, referenceHold);
-        let desired = Math.min(1 / selected, 10 ** (6 / 20), Math.max(0.1, Math.sqrt(targetPower / reference)));
+        let desired = Math.min(1 / selected, maxBoostGain, Math.max(0.1, Math.sqrt(targetPower / reference)));
         if (!referenceHold) desired = Math.min(1, desired);
         if (desired < programmeGain) programmeGain = desired;
         else {
@@ -774,6 +870,7 @@
       const context = new Context({ latencyHint: "interactive" });
       document2.context = context;
       const resume = () => {
+        if (document2.context.state === "running" || !document2.active.size) return;
         reconcile(document2).catch(() => {
         });
       };
@@ -882,14 +979,65 @@
   }
 
   // src/shared/normalization-playback.js
+  var registeredWorkletModules = /* @__PURE__ */ new WeakMap();
+  function ensureMeterWorkletModule(window2, context) {
+    let pending = registeredWorkletModules.get(context);
+    if (pending) return pending;
+    const code = `const createLufsMeter=${createLufsMeter.toString()};
+registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.meter = createLufsMeter(sampleRate);
+    this.send = frame => {
+      this.port.postMessage(frame);
+      if (frame.rawPower >= 1e-9 && frame.power >= 1e-9) this.measured = true;
+    };
+    this.short = power => {
+      if (!this.measured) this.port.postMessage({ attackPower: power });
+    };
+    this.port.onmessage = () => { this.stopped = true; };
+  }
+  process(inputs) {
+    if (this.stopped) return false;
+    try {
+      this.meter.process(inputs[0] || [], this.send, this.measured ? undefined : this.short);
+      return true;
+    } catch (error) {
+      this.port.postMessage({ failed: true, message: error.message });
+      return false;
+    }
+  }
+});`;
+    const url = window2.URL.createObjectURL(new window2.Blob([code], { type: "application/javascript" }));
+    pending = Promise.resolve().then(() => context.audioWorklet.addModule(url)).catch((error) => {
+      if (registeredWorkletModules.get(context) === pending) {
+        registeredWorkletModules.delete(context);
+      }
+      throw error;
+    }).finally(() => {
+      window2.URL.revokeObjectURL(url);
+    });
+    registeredWorkletModules.set(context, pending);
+    return pending;
+  }
   function createAudiblePlayback({ window: window2, video, selected, onMetrics, onFailure }) {
     const output = acquireMediaOutput(window2, video, {
       onPause: () => owned.setState({ selected, muted: video.muted, paused: true })
-    }), { context } = output;
+    });
+    const { context } = output;
     let gate, graph, disposal, analysis, silenced;
     const programme = createProgrammeState(selected);
-    let stopped = false, connected = false, node = null, reader = null, muted = true, paused = video.paused;
-    let meterBackend = "starting", rate = 0, samples = 0, hasFrame = false, lastReport = -Infinity;
+    let stopped = false;
+    let connected = false;
+    let node = null;
+    let reader = null;
+    let muted = true;
+    let paused = video.paused;
+    let meterBackend = "starting";
+    let rate = 0;
+    let samples = 0;
+    let hasFrame = false;
+    let lastReport = -Infinity;
     function updateGain() {
       graph?.setGain(programme.getProgrammeGain());
     }
@@ -1013,7 +1161,9 @@
       reader = new window2.MediaStreamTrackProcessor({ track, maxBufferSize: 8 }).readable.getReader();
       meterBackend = "native frames";
       (async () => {
-        let meter, planes = [], input = [];
+        let meter;
+        let planes = [];
+        let input = [];
         try {
           while (!stopped) {
             const { value: data, done } = await reader.read();
@@ -1029,7 +1179,9 @@
                 planes = Array.from({ length: data.numberOfChannels }, () => new Float32Array(count));
                 input = planes.length === 1 ? [planes[0], planes[0]] : planes.length === 2 ? planes : Array.from({ length: 2 }, () => new Float32Array(count));
               }
-              for (let channel = 0; channel < planes.length; channel++) data.copyTo(planes[channel], { planeIndex: channel, format: "f32-planar" });
+              for (let channel = 0; channel < planes.length; channel++) {
+                data.copyTo(planes[channel], { planeIndex: channel, format: "f32-planar" });
+              }
               const channels = planes.length;
               if (channels > 2) {
                 for (let i = 0; i < count; i++) {
@@ -1052,39 +1204,31 @@
       })();
     }
     async function workletAnalysis() {
-      if (!context.audioWorklet || !window2.AudioWorkletNode) throw new Error("No supported audio analysis input");
-      const code = `const createLufsMeter=${createLufsMeter.toString()};
-registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
- constructor(){super();this.meter=createLufsMeter(sampleRate);this.send=frame=>{this.port.postMessage(frame);if(frame.rawPower>=1e-9&&frame.power>=1e-9)this.measured=true};this.short=power=>{if(!this.measured)this.port.postMessage({attackPower:power})};this.port.onmessage=()=>{this.stopped=true}}
- process(inputs){if(this.stopped)return false;try{this.meter.process(inputs[0]||[],this.send,this.measured?undefined:this.short);return true}catch(error){this.port.postMessage({failed:true,message:error.message});return false}}
-});`;
-      const url = window2.URL.createObjectURL(new window2.Blob([code], { type: "application/javascript" }));
-      try {
-        await context.audioWorklet.addModule(url);
-        if (stopped) return;
-        node = new window2.AudioWorkletNode(context, "tm-native-graph-meter", {
-          numberOfInputs: 1,
-          numberOfOutputs: 0,
-          channelCount: 2,
-          channelCountMode: "explicit",
-          channelInterpretation: "speakers"
-        });
-        meterBackend = "audio worklet";
-        rate = context.sampleRate;
-        node.port.onmessage = ({ data }) => {
-          if (stopped || paused) return;
-          if (data.failed) fail(new Error(data.message));
-          else if (data.attackPower != null) short(data.attackPower);
-          else {
-            samples += Math.round(data.duration * rate);
-            frame(data);
-          }
-        };
-        node.onprocessorerror = () => fail(new Error("Audio analysis failed"));
-        output.source.connect(node);
-      } finally {
-        window2.URL.revokeObjectURL(url);
+      if (!context.audioWorklet || !window2.AudioWorkletNode) {
+        throw new Error("No supported audio analysis input");
       }
+      await ensureMeterWorkletModule(window2, context);
+      if (stopped) return;
+      node = new window2.AudioWorkletNode(context, "tm-native-graph-meter", {
+        numberOfInputs: 1,
+        numberOfOutputs: 0,
+        channelCount: 2,
+        channelCountMode: "explicit",
+        channelInterpretation: "speakers"
+      });
+      meterBackend = "audio worklet";
+      rate = context.sampleRate;
+      node.port.onmessage = ({ data }) => {
+        if (stopped || paused) return;
+        if (data.failed) fail(new Error(data.message));
+        else if (data.attackPower != null) short(data.attackPower);
+        else {
+          samples += Math.round(data.duration * rate);
+          frame(data);
+        }
+      };
+      node.onprocessorerror = () => fail(new Error("Audio analysis failed"));
+      output.source.connect(node);
     }
     owned.ready = (async () => {
       await owned.resume();
@@ -1105,18 +1249,19 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
   } }) {
     installMediaOutputGuard(window2);
     const retiring = /* @__PURE__ */ new WeakMap();
-    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null;
+    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null, lastUiState = null;
     const now = () => window2.performance.now();
     function report(next, immediate = false) {
       const changed = status !== next;
       status = next;
       schedule();
       if (!changed && !immediate && now() - lastUiAt < 500) return;
+      const output = session ? session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)) : null;
       if (session) {
         const diagnostic = JSON.stringify({
           status,
           selected: session.preferred,
-          output: session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)),
+          output,
           backend: session.playback?.backend || "starting",
           context: session.playback?.context.state,
           metrics: session.metrics || null,
@@ -1127,6 +1272,13 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
           window2.document.documentElement.dataset.tmAudioNormalization = diagnostic;
         }
       }
+      const uiState = session ? `${status}|${session.preferred}|${output}|${session.sourceConflict ? 1 : 0}` : status;
+      const uiChanged = uiState !== lastUiState;
+      if (!changed && !immediate && !uiChanged) {
+        lastUiAt = now();
+        return;
+      }
+      lastUiState = uiState;
       lastUiAt = now();
       onStatusChanged();
     }
@@ -1184,6 +1336,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
       owned.connecting = false;
       owned.metrics = null;
       owned.trackMutedAt = 0;
+      owned.pausedSettled = false;
       return owned.releasing || Promise.resolve();
     }
     function reset(owned) {
@@ -1278,6 +1431,8 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
         bind(null);
         return;
       }
+      if (owned.pausedSettled && (owned.video.paused || owned.video.ended) && !owned.blocked && !sourceChanging) return;
+      owned.pausedSettled = false;
       if (owned.blocked) {
         if (owned.sourceConflict) {
           return;
@@ -1303,6 +1458,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
         if (owned.video.paused || owned.video.ended || owned.video.readyState < 2) {
           owned.lastFrame = 0;
           owned.started = now();
+          if ((owned.video.paused || owned.video.ended) && !owned.releasing) owned.pausedSettled = true;
           report("Waiting for playback");
           return;
         }
@@ -1369,6 +1525,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
       };
       owned.update = (event) => {
         if (owned.writing || owned.blocked) return;
+        owned.pausedSettled = false;
         if (event.type === "play" || event.type === "playing") {
           owned.started = now();
           owned.lastFrame = 0;
@@ -1382,6 +1539,9 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
       };
       owned.gesture = () => {
         if (owned.sourceConflict) {
+          return;
+        }
+        if (!owned.blocked && owned.playback?.running) {
           return;
         }
         if (owned.blocked) reset(owned);
@@ -1450,6 +1610,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           return;
         }
         owned.preferred = clampVolume(value);
+        owned.pausedSettled = false;
         if (retiring.get(video) === owned) {
           owned.restoreOptions = options;
           return;
@@ -1515,8 +1676,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }
 
   // src/shared/volume-feedback.js
-  function createVolumeFeedback({ window: window2, player }) {
+  function createVolumeFeedback({ window: window2, player, platform } = {}) {
     const document2 = player.ownerDocument;
+    const fontFamily = platform === "twitch" ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)' : platform === "youtube" ? '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif' : 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
     let popup = null;
     let timer = 0;
     const clear = () => {
@@ -1550,10 +1712,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           boxSizing: "border-box",
           maxWidth: "calc(100% - 24px)",
           padding: "8px 12px",
-          borderRadius: "6px",
-          background: "rgba(0,0,0,.7)",
+          borderRadius: "8px",
+          background: "rgba(0, 0, 0, 0.72)",
+          backdropFilter: "blur(8px)",
+          WebkitBackdropFilter: "blur(8px)",
           color: "#fff",
-          font: "600 20px/1.2 Arial,Helvetica,sans-serif",
+          font: `600 20px/1.2 ${fontFamily}`,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
           pointerEvents: "none",
@@ -1612,12 +1776,18 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     icon.append(svg);
     return icon;
   }
-  function updateNormalizationIcon(overlay, status) {
+  function updateNormalizationIcon(overlay, status, details = "") {
     if (!overlay) return;
     const visible = status.startsWith("Active") || status === "Waiting for playback" || status === "Starting audio analysis" || status === "Waiting for audio" || status === "Waiting for accessible audio";
     const icon = overlay.querySelector(".tm-normalization-icon");
     const description = overlay.querySelector(".tm-normalization-description");
-    if (!icon || !description || icon.hidden === !visible) return;
+    if (!icon || !description) return;
+    const summaryLine = status.startsWith("Active") && details ? details.split("\n").at(-1) : "";
+    const tooltip = summaryLine ? `Auto-normalize: ${summaryLine}` : "Auto-normalize volume is on";
+    if (icon.dataset.tmTooltip !== tooltip) {
+      icon.dataset.tmTooltip = tooltip;
+    }
+    if (icon.hidden === !visible) return;
     overlay.classList.toggle("tm-normalization-enabled", visible);
     icon.hidden = !visible;
     for (const control of overlay.querySelectorAll('.tm-volume-icon-cell, input[type="range"]')) {
@@ -1755,12 +1925,11 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       const pct = Math.min(Math.max(value, 0), 100);
       const fadeStart = Math.max(0, pct - 1);
       const fadeEnd = Math.min(100, pct + 1);
-      const thumbSize = getSliderThumbSize(slider);
       const background = `linear-gradient(to right,
             ${VOLUME_ACCENT_LIGHT} 0%,
-            ${VOLUME_ACCENT_DARK} ${getThumbAlignedTrackStop(fadeStart, thumbSize)},
-            ${VOLUME_ACCENT_MID} ${getThumbAlignedTrackStop(pct, thumbSize)},
-            rgba(255, 255, 255, 0.15) ${getThumbAlignedTrackStop(fadeEnd, thumbSize)},
+            ${VOLUME_ACCENT_DARK} ${getThumbAlignedTrackStop(fadeStart)},
+            ${VOLUME_ACCENT_MID} ${getThumbAlignedTrackStop(pct)},
+            rgba(255, 255, 255, 0.15) ${getThumbAlignedTrackStop(fadeEnd)},
             rgba(255, 255, 255, 0.15) 100%)`;
       const track = slider.parentElement?.querySelector?.(".tm-slider-track");
       if (track) {
@@ -1773,16 +1942,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         slider.style.backgroundRepeat = "no-repeat";
       }
     }
-    function getSliderThumbSize(slider) {
-      const style = window2.getComputedStyle?.(slider.parentElement || slider);
-      const parsed = Number.parseFloat(style?.getPropertyValue("--tm-thumb-size"));
-      return Number.isFinite(parsed) ? parsed : DEFAULT_VISUAL_THUMB_SIZE_PX;
-    }
-    function getThumbAlignedTrackStop(pct, thumbSize = DEFAULT_VISUAL_THUMB_SIZE_PX) {
+    function getThumbAlignedTrackStop(pct) {
       if (pct <= 0) return "0%";
       if (pct >= 100) return "100%";
-      const thumbOffset = thumbSize * (0.5 - pct / 100);
-      return `calc(${pct}% + ${thumbOffset.toFixed(2)}px)`;
+      const factor = Number((0.5 - pct / 100).toFixed(4));
+      if (factor === 0) return `${pct}%`;
+      return `calc(${pct}% + var(--tm-thumb-size, ${DEFAULT_VISUAL_THUMB_SIZE_PX}px) * ${factor})`;
     }
     function updateVolumeIndicator(overlay, value, muted) {
       if (!overlay) return;
@@ -1862,7 +2027,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       overlay.classList.toggle("tm-collapsed", !expanded);
       Object.assign(overlay.style, pillStyle, {
         width: expanded ? "var(--tm-pill-expanded-width)" : "40px",
-        padding: expanded ? "0 12px 0 0" : "0"
+        padding: "0"
       });
       updateOverlayOpacity(overlay);
     }
@@ -1946,9 +2111,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       if (!tickOverlay || !ticks?.length) return false;
       const rect = tickOverlay.getBoundingClientRect?.();
       const scale = getTickOverlayScale(tickOverlay);
+      const rectLeft = Number(rect?.left) || 0;
       const width = (Number(rect?.width) || 0) / scale;
       const ratio = getDevicePixelRatio();
       const tickWidth = 1 / (ratio * scale);
+      const layoutKey = `${width.toFixed(3)}|${rectLeft.toFixed(3)}|${scale}|${ratio}|${ticks.length}`;
+      if (tickOverlay._tmLastTickLayout === layoutKey) return width > 0;
       tickOverlay.style.setProperty("--tm-slider-tick-width", formatCssPx(tickWidth));
       if (width <= 0) return false;
       ticks.forEach((tick) => {
@@ -1956,17 +2124,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         if (!Number.isFinite(pct)) return;
         const rawCenter = width * (pct / 100);
         const rawLeft = rawCenter - tickWidth / 2;
-        const rawScreenLeft = (Number(rect?.left) || 0) + rawLeft * scale;
+        const rawScreenLeft = rectLeft + rawLeft * scale;
         const snappedScreenLeft = Math.round(rawScreenLeft * ratio) / ratio;
-        const snappedLeft = (snappedScreenLeft - (Number(rect?.left) || 0)) / scale;
+        const snappedLeft = (snappedScreenLeft - rectLeft) / scale;
         tick.style.left = formatCssPx(snappedLeft);
       });
+      tickOverlay._tmLastTickLayout = layoutKey;
       tickOverlay.style.visibility = "";
       return true;
     }
     function populateSliderTicks(tickOverlay) {
       if (!tickOverlay) return;
       tickOverlay._tmSliderTicksCleanup?.();
+      delete tickOverlay._tmLastTickLayout;
       tickOverlay.textContent = "";
       const ticks = [];
       const fragment = document2.createDocumentFragment();
@@ -2077,609 +2247,61 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     return { updateSliderBar, updateVolumeIndicator, setOverlayExpanded, shouldKeepOverlayExpanded, clearExpandedHold, collapseOverlayIfIdle, markVolumeChangedWhileExpanded, makeVolumeIndicatorSvg, populateSliderTicks };
   }
 
-  // src/shared/options-ui.js
-  function createOptionsUi(dependencies) {
-    const {
-      document: document2,
-      optionsPopupId: OPTIONS_POPUP_ID,
-      refreshOptionsPopupState,
-      getVolumeSliderMode,
-      setVolumeSliderMode,
-      getVolumeAppearance,
-      setVolumeAppearance,
-      isNormalizationEnabled,
-      setNormalizationEnabled,
-      getNormalizationStatus,
-      getNormalizationDetails,
-      getVolumeStep,
-      setVolumeStep,
-      isAlwaysExpandedEnabled,
-      setAlwaysExpandedEnabled,
-      isSliderOnVideo,
-      setSliderLocation,
-      getSavedOverlayOpacityPercent,
-      setSavedOverlayOpacityPercent,
-      resetSavedOverlayOpacityPercent,
-      getSavedOverlaySizePercent,
-      setSavedOverlaySizePercent,
-      resetSavedOverlaySizePercent,
-      getSavedSliderThicknessPercent,
-      setSavedSliderThicknessPercent,
-      resetSavedSliderThicknessPercent,
-      beginThicknessSliderPreview,
-      endThicknessSliderPreview,
-      beginOpacitySliderPreview,
-      endOpacitySliderPreview
-    } = dependencies;
-    const previewEndEvents = ["pointerup", "pointercancel", "mouseup", "touchend", "touchcancel"];
-    const previewTargets = [document2, document2.defaultView].filter(Boolean);
-    let activePreview = null;
-    function stopOptionsPreview() {
-      const preview = activePreview;
-      if (!preview) {
-        return;
-      }
-      activePreview = null;
-      for (const target of previewTargets) {
-        for (const type of previewEndEvents) {
-          target.removeEventListener(type, stopOptionsPreview, true);
-        }
-      }
-      preview.onEnd?.();
-    }
-    function getEnabledRadios(group) {
-      return Array.from(group.querySelectorAll('[role="radio"]:not(:disabled)'));
-    }
-    function syncOptionsRadioGroups(popup) {
-      popup?.querySelectorAll('[role="radiogroup"]').forEach((group) => {
-        const radios = getEnabledRadios(group);
-        const checked = radios.find((radio) => radio.getAttribute("aria-checked") === "true");
-        const tabStop = checked || radios[0];
-        group.querySelectorAll('[role="radio"]').forEach((radio) => {
-          radio.tabIndex = radio === tabStop ? 0 : -1;
-        });
-      });
-    }
-    function syncNormalizationStatus(popup) {
-      if (!popup) return;
-      const normalizationStatus = popup.querySelector("#tm-volume-options-normalization-status");
-      const status = getNormalizationStatus();
-      if (normalizationStatus && normalizationStatus.textContent !== status) normalizationStatus.textContent = status;
-      if (normalizationStatus) normalizationStatus.dataset.state = status.startsWith("Active") ? "active" : "idle";
-      const feedback = popup.querySelector(".tm-volume-options-normalization-feedback");
-      if (feedback) feedback.hidden = !isNormalizationEnabled();
-      const normalizationDetails = popup.querySelector("#tm-volume-options-normalization-details");
-      const details = getNormalizationDetails();
-      if (normalizationDetails) {
-        if (normalizationDetails.textContent !== details) normalizationDetails.textContent = details;
-        normalizationDetails.hidden = !details;
-      }
-    }
-    function syncOptionsPopupState(popup) {
-      if (!popup) return;
-      const selectedMode = getVolumeSliderMode();
-      const selectedAppearance = getVolumeAppearance();
-      const selectedStep = getVolumeStep();
-      const onVideo = isSliderOnVideo();
-      popup.querySelector("#tm-volume-options-normalization")?.setAttribute("aria-checked", isNormalizationEnabled() ? "true" : "false");
-      syncNormalizationStatus(popup);
-      const modeSelect = popup.querySelector("#tm-volume-options-mode");
-      if (modeSelect) modeSelect.value = selectedMode;
-      ["new", "classic"].forEach((appearance) => {
-        popup.querySelector(`#tm-volume-options-appearance-${appearance}`)?.setAttribute("aria-checked", selectedAppearance === appearance ? "true" : "false");
-      });
-      VOLUME_STEPS.forEach((step) => {
-        popup.querySelector(`#tm-volume-options-step-${step}`)?.setAttribute("aria-checked", selectedStep === step ? "true" : "false");
-      });
-      popup.querySelector("#tm-volume-options-always-expanded")?.setAttribute("aria-checked", isAlwaysExpandedEnabled() ? "true" : "false");
-      popup.querySelector("#tm-volume-options-location-video")?.setAttribute("aria-checked", onVideo ? "true" : "false");
-      const onVideoDisplay = onVideo ? "" : "none";
-      const opacitySection = popup.querySelector("#tm-volume-options-opacity-section");
-      if (opacitySection) opacitySection.style.display = onVideoDisplay;
-      const sizeSection = popup.querySelector("#tm-volume-options-size-section");
-      if (sizeSection) sizeSection.style.display = onVideoDisplay;
-      const appearanceHint = popup.querySelector(".tm-volume-options-appearance-hint");
-      if (appearanceHint) appearanceHint.hidden = onVideo;
-      syncOptionsRadioGroups(popup);
-    }
-    function handleRadioNavigation(event) {
-      const radio = event.currentTarget;
-      const group = radio.closest('[role="radiogroup"]');
-      if (!group) return;
-      const radios = getEnabledRadios(group);
-      const currentIndex = radios.indexOf(radio);
-      if (currentIndex < 0) return;
-      let nextIndex;
-      if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-        nextIndex = (currentIndex - 1 + radios.length) % radios.length;
-      } else if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-        nextIndex = (currentIndex + 1) % radios.length;
-      } else if (event.key === "Home") {
-        nextIndex = 0;
-      } else if (event.key === "End") {
-        nextIndex = radios.length - 1;
-      } else {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const next = radios[nextIndex];
-      next.click();
-      next.focus();
-    }
-    function createOptionsButtonLabel(label) {
-      const text = document2.createElement("span");
-      text.className = "tm-volume-options-button-label";
-      text.textContent = label;
-      return text;
-    }
-    function createOptionsCheckboxRow(id, label, isChecked, onToggle) {
-      const row = document2.createElement("button");
-      row.type = "button";
-      row.id = id;
-      row.className = "tm-volume-options-row";
-      row.setAttribute("role", "checkbox");
-      row.setAttribute("aria-checked", isChecked ? "true" : "false");
-      const text = createOptionsButtonLabel(label);
-      const box = document2.createElement("span");
-      box.className = "tm-volume-options-checkbox";
-      box.setAttribute("aria-hidden", "true");
-      row.appendChild(text);
-      row.appendChild(box);
-      row.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        const next = row.getAttribute("aria-checked") !== "true";
-        row.setAttribute("aria-checked", next ? "true" : "false");
-        onToggle(next);
-        refreshOptionsPopupState();
-      });
-      return row;
-    }
-    function createOptionsRadio(id, label, isChecked, onSelect) {
-      const btn = document2.createElement("button");
-      btn.type = "button";
-      btn.id = id;
-      btn.className = "tm-volume-options-radio";
-      btn.setAttribute("role", "radio");
-      btn.setAttribute("aria-checked", isChecked ? "true" : "false");
-      btn.tabIndex = isChecked ? 0 : -1;
-      btn.appendChild(createOptionsButtonLabel(label));
-      btn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onSelect();
-        refreshOptionsPopupState();
-      });
-      btn.addEventListener("keydown", handleRadioNavigation);
-      return btn;
-    }
-    function createOptionsSectionLabel(text) {
-      const label = document2.createElement("div");
-      label.className = "tm-volume-options-section-label";
-      label.textContent = text;
-      return label;
-    }
-    function createOptionsSegment(radios) {
-      const segment = document2.createElement("div");
-      segment.className = "tm-volume-options-segment";
-      radios.forEach((radio) => segment.appendChild(radio));
-      return segment;
-    }
-    function createModeSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-mode";
-      const label = document2.createElement("label");
-      label.htmlFor = "tm-volume-options-mode";
-      label.textContent = "Mode";
-      const select = document2.createElement("select");
-      select.id = label.htmlFor;
-      for (const [value, text] of [["on", "On"], ["off", "Off"], ["replace-native", "Replace native"]]) {
-        const option = document2.createElement("option");
-        option.value = value;
-        option.textContent = text;
-        select.appendChild(option);
-      }
-      select.value = getVolumeSliderMode();
-      select.addEventListener("change", () => {
-        setVolumeSliderMode(select.value);
-        refreshOptionsPopupState();
-      });
-      select.addEventListener("keydown", (event) => event.stopPropagation());
-      section.append(label, select);
-      return section;
-    }
-    function createBehaviorSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-section";
-      section.appendChild(createOptionsSectionLabel("Behavior"));
-      const list = document2.createElement("div");
-      list.className = "tm-volume-options-checklist";
-      list.appendChild(createOptionsCheckboxRow(
-        "tm-volume-options-location-video",
-        "Show on video",
-        isSliderOnVideo(),
-        (next) => setSliderLocation(next ? "video" : "controls")
-      ));
-      list.appendChild(createOptionsCheckboxRow(
-        "tm-volume-options-always-expanded",
-        "Always expanded",
-        isAlwaysExpandedEnabled(),
-        (next) => setAlwaysExpandedEnabled(next)
-      ));
-      section.appendChild(list);
-      return section;
-    }
-    function createVolumeStepSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-step-setting";
-      section.id = "tm-volume-options-step-section";
-      section.appendChild(createOptionsSectionLabel("Adjustment step"));
-      const segment = createOptionsSegment(VOLUME_STEPS.map(
-        (step) => createOptionsRadio(
-          `tm-volume-options-step-${step}`,
-          `${step}%`,
-          getVolumeStep() === step,
-          () => setVolumeStep(step)
-        )
-      ));
-      segment.setAttribute("role", "radiogroup");
-      segment.setAttribute("aria-label", "Volume adjustment step");
-      section.appendChild(segment);
-      return section;
-    }
-    function createNormalizationSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-section";
-      section.appendChild(createOptionsSectionLabel("Audio"));
-      const list = document2.createElement("div");
-      list.className = "tm-volume-options-checklist";
-      const toggle = createOptionsCheckboxRow(
-        "tm-volume-options-normalization",
-        "Auto-normalize volume",
-        isNormalizationEnabled(),
-        setNormalizationEnabled
-      );
-      toggle.setAttribute("aria-describedby", "tm-volume-options-normalization-help tm-volume-options-normalization-status");
-      list.appendChild(toggle);
-      section.appendChild(list);
-      const help = document2.createElement("p");
-      help.id = "tm-volume-options-normalization-help";
-      help.className = "tm-volume-options-help";
-      help.textContent = "Keeps sources closer in loudness. Your slider sets the listening level. Increases are limited to normal player volume.";
-      help.hidden = true;
-      section.appendChild(help);
-      const feedback = document2.createElement("div");
-      feedback.className = "tm-volume-options-normalization-feedback";
-      const status = document2.createElement("p");
-      status.id = "tm-volume-options-normalization-status";
-      status.className = "tm-volume-options-help";
-      status.setAttribute("role", "status");
-      status.textContent = getNormalizationStatus();
-      feedback.appendChild(status);
-      const details = document2.createElement("p");
-      details.id = "tm-volume-options-normalization-details";
-      details.className = "tm-volume-options-help";
-      details.setAttribute("aria-live", "off");
-      details.textContent = getNormalizationDetails();
-      details.hidden = !details.textContent;
-      feedback.appendChild(details);
-      section.appendChild(feedback);
-      section.appendChild(createVolumeStepSection());
-      return section;
-    }
-    function createAppearanceSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-section";
-      section.id = "tm-volume-options-appearance-section";
-      section.appendChild(createOptionsSectionLabel("Icon style"));
-      const segment = createOptionsSegment([
-        createOptionsRadio(
-          "tm-volume-options-appearance-new",
-          "New",
-          getVolumeAppearance() === "new",
-          () => setVolumeAppearance("new")
-        ),
-        createOptionsRadio(
-          "tm-volume-options-appearance-classic",
-          "Classic",
-          getVolumeAppearance() === "classic",
-          () => setVolumeAppearance("classic")
-        )
-      ]);
-      segment.setAttribute("role", "radiogroup");
-      segment.setAttribute("aria-label", "Icon style");
-      section.appendChild(segment);
-      return section;
-    }
-    function createRangeSettingRow({
-      label,
-      ariaLabel,
-      resetAriaLabel,
-      min,
-      max,
-      step,
-      fallback,
-      getValue,
-      setValue,
-      resetValue,
-      onPreviewStart,
-      onPreviewEnd,
-      getFillPercent = (value) => value
-    }) {
-      const row = document2.createElement("div");
-      row.className = "tm-volume-options-opacity-row";
-      const labelGroup = document2.createElement("div");
-      labelGroup.className = "tm-volume-options-opacity-label-group";
-      const name = document2.createElement("span");
-      name.className = "tm-volume-options-opacity-name";
-      name.textContent = label;
-      const valueEl = document2.createElement("span");
-      valueEl.className = "tm-volume-options-opacity-value";
-      const resetBtn = document2.createElement("button");
-      resetBtn.type = "button";
-      resetBtn.className = "tm-volume-options-opacity-reset";
-      resetBtn.appendChild(createOptionsButtonLabel("Reset"));
-      resetBtn.setAttribute("aria-label", resetAriaLabel);
-      const slider = document2.createElement("input");
-      slider.type = "range";
-      slider.min = String(min);
-      slider.max = String(max);
-      slider.step = String(step);
-      slider.className = "tm-volume-options-opacity-slider";
-      slider.setAttribute("aria-label", ariaLabel);
-      const refresh = () => {
-        const pct = getValue();
-        slider.value = String(pct);
-        slider.style.setProperty("--tm-opacity-fill", `${getFillPercent(pct)}%`);
-        valueEl.textContent = `${Math.round(pct)}%`;
-      };
-      refresh();
-      ["click", "mousedown", "pointerdown", "keydown"].forEach((type) => {
-        slider.addEventListener(type, (event) => event.stopPropagation());
-      });
-      const hasPreview = !!(onPreviewStart || onPreviewEnd);
-      if (hasPreview) {
-        const startPreview = (event) => {
-          if (activePreview?.slider === slider || event.type === "mousedown" && event.button !== 0) {
-            return;
-          }
-          stopOptionsPreview();
-          onPreviewStart?.();
-          activePreview = { slider, onEnd: onPreviewEnd };
-          for (const target of previewTargets) {
-            for (const type of previewEndEvents) {
-              target.addEventListener(type, stopOptionsPreview, true);
-            }
-          }
-        };
-        for (const type of ["pointerdown", "mousedown", "touchstart"]) {
-          slider.addEventListener(type, startPreview);
-        }
-        slider.addEventListener("blur", (event) => {
-          if (activePreview?.slider !== slider || document2.getElementById(OPTIONS_POPUP_ID)?.contains(event.relatedTarget)) {
-            return;
-          }
-          stopOptionsPreview();
-        });
-      }
-      slider.addEventListener("input", () => {
-        const value = Number(slider.value);
-        const pct = Number.isFinite(value) ? value : fallback;
-        slider.style.setProperty("--tm-opacity-fill", `${getFillPercent(pct)}%`);
-        valueEl.textContent = `${Math.round(pct)}%`;
-        setValue(pct);
-      });
-      resetBtn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        resetValue();
-        refresh();
-      });
-      labelGroup.appendChild(name);
-      labelGroup.appendChild(valueEl);
-      const controls = document2.createElement("div");
-      controls.className = "tm-volume-options-opacity-controls";
-      controls.appendChild(slider);
-      controls.appendChild(resetBtn);
-      row.appendChild(labelGroup);
-      row.appendChild(controls);
-      return row;
-    }
-    function createOpacityRow(label, focused) {
-      return createRangeSettingRow({
-        label,
-        ariaLabel: `${label} opacity`,
-        resetAriaLabel: `Reset ${label} opacity`,
-        min: 0,
-        max: 100,
-        step: 1,
-        fallback: 0,
-        getValue: () => getSavedOverlayOpacityPercent(focused),
-        setValue: (pct) => setSavedOverlayOpacityPercent(focused, pct),
-        resetValue: () => resetSavedOverlayOpacityPercent(focused),
-        onPreviewStart: () => beginOpacitySliderPreview?.(focused),
-        onPreviewEnd: endOpacitySliderPreview
-      });
-    }
-    function createOpacitySection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-section";
-      section.id = "tm-volume-options-opacity-section";
-      section.appendChild(createOptionsSectionLabel("On-video opacity"));
-      section.appendChild(createOpacityRow("Idle", false));
-      section.appendChild(createOpacityRow("Active", true));
-      return section;
-    }
-    function createSizeSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-section";
-      section.id = "tm-volume-options-size-section";
-      section.appendChild(createOptionsSectionLabel("On-video size"));
-      section.appendChild(createRangeSettingRow({
-        label: "Size",
-        ariaLabel: "On-video size",
-        resetAriaLabel: "Reset on-video size",
-        min: 100,
-        max: 200,
-        step: 5,
-        fallback: 100,
-        getValue: getSavedOverlaySizePercent,
-        setValue: setSavedOverlaySizePercent,
-        resetValue: resetSavedOverlaySizePercent,
-        getFillPercent: (pct) => pct - 100
-      }));
-      return section;
-    }
-    function createThicknessSection() {
-      const section = document2.createElement("div");
-      section.className = "tm-volume-options-section";
-      section.id = "tm-volume-options-thickness-section";
-      section.appendChild(createOptionsSectionLabel("Bar thickness"));
-      section.appendChild(createRangeSettingRow({
-        label: "Thickness",
-        ariaLabel: "Bar thickness",
-        resetAriaLabel: "Reset bar thickness",
-        min: 25,
-        max: 125,
-        step: 5,
-        fallback: 75,
-        getValue: getSavedSliderThicknessPercent,
-        setValue: setSavedSliderThicknessPercent,
-        resetValue: resetSavedSliderThicknessPercent,
-        onPreviewStart: beginThicknessSliderPreview,
-        onPreviewEnd: endThicknessSliderPreview,
-        getFillPercent: (pct) => pct - 25
-      }));
-      return section;
-    }
-    function buildOptionsPopup() {
-      stopOptionsPreview();
-      const popup = document2.createElement("div");
-      popup.id = OPTIONS_POPUP_ID;
-      popup.setAttribute("role", "dialog");
-      popup.setAttribute("aria-label", "Volume Slider Options");
-      popup.tabIndex = -1;
-      popup.toggleAttribute("hidden", true);
-      const header = document2.createElement("div");
-      header.className = "tm-volume-options-header";
-      const title = document2.createElement("div");
-      title.className = "tm-volume-options-title";
-      title.textContent = "Volume Slider Options";
-      header.appendChild(title);
-      const body = document2.createElement("div");
-      body.className = "tm-volume-options-body";
-      const tabList = document2.createElement("div");
-      tabList.className = "tm-volume-options-tabs";
-      tabList.setAttribute("role", "tablist");
-      tabList.setAttribute("aria-label", "Volume settings");
-      const panels = ["general", "appearance"].map((name) => {
-        const panel = document2.createElement("div");
-        panel.id = `tm-volume-options-panel-${name}`;
-        panel.setAttribute("role", "tabpanel");
-        panel.setAttribute("aria-labelledby", `tm-volume-options-tab-${name}`);
-        body.appendChild(panel);
-        return panel;
-      });
-      const tabs = panels.map((panel, index) => {
-        const tab = document2.createElement("button");
-        tab.type = "button";
-        tab.id = panel.getAttribute("aria-labelledby");
-        tab.className = "tm-volume-options-tab";
-        tab.setAttribute("role", "tab");
-        tab.setAttribute("aria-controls", panel.id);
-        tab.appendChild(createOptionsButtonLabel(index ? "Appearance" : "General"));
-        tab.addEventListener("click", () => selectTab(index));
-        tab.addEventListener("keydown", (event) => {
-          let next;
-          if (event.key === "ArrowLeft") next = (index + panels.length - 1) % panels.length;
-          else if (event.key === "ArrowRight") next = (index + 1) % panels.length;
-          else if (event.key === "Home") next = 0;
-          else if (event.key === "End") next = panels.length - 1;
-          else return;
-          event.preventDefault();
-          event.stopPropagation();
-          selectTab(next);
-          tabs[next].focus();
-        });
-        tabList.appendChild(tab);
-        return tab;
-      });
-      function selectTab(index) {
-        stopOptionsPreview();
-        tabs.forEach((tab, i) => {
-          tab.setAttribute("aria-selected", i === index ? "true" : "false");
-          tab.tabIndex = i === index ? 0 : -1;
-          panels[i].hidden = i !== index;
-        });
-        body.scrollTop = 0;
-      }
-      panels[0].append(createNormalizationSection(), createBehaviorSection());
-      panels[1].append(createAppearanceSection(), createThicknessSection(), createSizeSection(), createOpacitySection());
-      const hint = document2.createElement("p");
-      hint.className = "tm-volume-options-help tm-volume-options-appearance-hint";
-      hint.append("To adjust size and opacity,", document2.createElement("br"), "enable \u201CShow on video\u201D in General.");
-      panels[1].appendChild(hint);
-      selectTab(0);
-      popup.appendChild(header);
-      popup.appendChild(createModeSection());
-      popup.appendChild(tabList);
-      popup.appendChild(body);
-      popup.addEventListener("click", (event) => event.stopPropagation());
-      return popup;
-    }
-    return { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview };
-  }
-
   // src/shared/settings.js
   var MODES = ["off", "on", "replace-native"];
   var LOCATIONS = ["controls", "video"];
   var APPEARANCES = ["new", "classic"];
-  function normalizeChoice(value, choices) {
-    return choices.includes(value) ? value : null;
+  var normalizeChoice = (value, choices) => choices.includes(value) ? value : null;
+  function normalizeClampedPercent(value, min, max, fallback) {
+    if (value === null || value === void 0 || value === "") return fallback;
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
   }
   function normalizeBooleanSetting(value) {
     if (value === true || value === "true") return true;
     if (value === false || value === "false") return false;
     return null;
   }
-  function normalizeVolumeSliderMode(mode) {
-    return normalizeChoice(mode, MODES);
-  }
-  function normalizeSliderLocation(location) {
-    return normalizeChoice(location, LOCATIONS);
-  }
-  function normalizeVolumeAppearance(appearance) {
-    return normalizeChoice(appearance, APPEARANCES);
-  }
-  function normalizeOpacityPercent(value, fallback) {
-    if (value === null || value === void 0 || value === "") return fallback;
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.min(100, Math.max(0, number));
-  }
-  function normalizeOverlaySizePercent(value, fallback) {
-    if (value === null || value === void 0 || value === "") return fallback;
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.min(200, Math.max(100, number));
-  }
-  function normalizeSliderThicknessPercent(value, fallback) {
-    if (value === null || value === void 0 || value === "") return fallback;
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.min(125, Math.max(25, number));
-  }
+  var normalizeVolumeSliderMode = (mode) => normalizeChoice(mode, MODES);
+  var normalizeSliderLocation = (location) => normalizeChoice(location, LOCATIONS);
+  var normalizeVolumeAppearance = (appearance) => normalizeChoice(appearance, APPEARANCES);
+  var normalizeOpacityPercent = (value, fallback) => normalizeClampedPercent(value, 0, 100, fallback);
+  var normalizeOverlaySizePercent = (value, fallback) => normalizeClampedPercent(value, 100, 200, fallback);
+  var normalizeSliderThicknessPercent = (value, fallback) => normalizeClampedPercent(value, 25, 125, fallback);
+  var CLASSIC_LABEL_STYLE = {
+    left: "36px",
+    top: "50%",
+    width: "58px",
+    height: "auto",
+    overflow: "visible",
+    clipPath: "none",
+    transform: "translateY(-50%)",
+    whiteSpace: "nowrap"
+  };
+  var NEW_LABEL_STYLE = {
+    left: "0",
+    top: "0",
+    width: "1px",
+    height: "1px",
+    overflow: "hidden",
+    clipPath: "inset(50%)",
+    transform: "none",
+    whiteSpace: "nowrap"
+  };
   function createVolumeSettings({
     document: document2,
+    window: hostWindow = document2?.defaultView,
     storage,
     userSettings,
     keys,
+    legacyCleanupKeys = [],
     defaults,
     overlayId,
     onPlacementChanged,
     onModeChanged,
     onNormalizationChanged = () => {
+    },
+    onExternalChange = () => {
     },
     clearExpandedHold,
     setOverlayExpanded,
@@ -2688,11 +2310,15 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }) {
     const sessionValues = /* @__PURE__ */ new Map();
     const pendingSizeFrames = /* @__PURE__ */ new WeakSet();
+    for (const legacyKey of legacyCleanupKeys) {
+      try {
+        storage?.removeItem?.(legacyKey);
+      } catch {
+      }
+    }
     const read = (key) => {
       const cached = sessionValues.get(key);
-      if (cached?.unsaved) {
-        return cached.value;
-      }
+      if (cached?.unsaved) return cached.value;
       try {
         const value = storage.getItem(key);
         sessionValues.set(key, { value, unsaved: false });
@@ -2705,30 +2331,54 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       const cached = { value, unsaved: true };
       sessionValues.set(key, cached);
       try {
-        if (value === null) {
-          storage.removeItem(key);
-        } else {
-          storage.setItem(key, value);
-        }
+        if (value === null) storage.removeItem(key);
+        else storage.setItem(key, value);
         cached.unsaved = false;
       } catch {
       }
     };
     const remove = (key) => write(key, null);
     const getOverlay = () => ensureOverlay?.() || document2.getElementById(overlayId);
-    function getSavedVolumeSliderMode() {
-      return normalizeVolumeSliderMode(read(keys.mode)) || "on";
-    }
-    function getVolumeSliderMode() {
-      return normalizeVolumeSliderMode(userSettings.volumeSliderMode) || getSavedVolumeSliderMode();
-    }
-    function getSliderLocation() {
-      return normalizeSliderLocation(userSettings.sliderLocation) || normalizeSliderLocation(read(keys.location)) || "controls";
-    }
+    const getExistingOverlay = () => document2.getElementById(overlayId);
+    const syncOverlayTicks = (overlay) => overlay?.querySelector?.(".tm-slider-ticks")?._tmSliderTicksSync?.();
+    const readChoice = (override, storageKey, normalize, fallback) => normalize(override) || normalize(read(storageKey)) || fallback;
+    const readBool = (override, storageKey) => normalizeBooleanSetting(override) ?? read(storageKey) === "true";
+    const readPercent = (override, storageKey, normalize, fallback) => normalize(override !== "saved" ? override : read(storageKey), fallback);
+    const getVolumeSliderMode = () => readChoice(userSettings.volumeSliderMode, keys.mode, normalizeVolumeSliderMode, "on");
+    const getSliderLocation = () => readChoice(userSettings.sliderLocation, keys.location, normalizeSliderLocation, "controls");
     const isSliderOnVideo = () => getSliderLocation() === "video";
-    function getVolumeAppearance() {
-      return normalizeVolumeAppearance(userSettings.volumeAppearance) || normalizeVolumeAppearance(read(keys.appearance)) || "new";
+    const getVolumeAppearance = () => readChoice(userSettings.volumeAppearance, keys.appearance, normalizeVolumeAppearance, "new");
+    const isNormalizationEnabled = () => readBool(userSettings.normalizeVolume, keys.normalization);
+    const isAlwaysExpandedEnabled = () => readBool(userSettings.alwaysExpanded, keys.expanded);
+    const isOverlayEnabled = () => getVolumeSliderMode() !== "off";
+    const isNativeVolumeReplacementEnabled = () => getVolumeSliderMode() === "replace-native";
+    function getVolumeStep() {
+      const override = normalizeVolumeStep(userSettings.volumeStep);
+      if (override) return override;
+      const legacyOverride = normalizeBooleanSetting(userSettings.snapToFive);
+      if (legacyOverride !== null) return legacyOverride ? 5 : 1;
+      const savedStep = normalizeVolumeStep(read(keys.step));
+      if (savedStep) return savedStep;
+      return normalizeBooleanSetting(read(keys.legacySnap)) === true ? 5 : 1;
     }
+    const getSavedOverlayOpacityPercent = (focused) => readPercent(
+      focused ? userSettings.overlayOpacityFocused : userSettings.overlayOpacityUnfocused,
+      focused ? keys.activeOpacity : keys.idleOpacity,
+      normalizeOpacityPercent,
+      focused ? defaults.activeOpacity : defaults.idleOpacity
+    );
+    const getSavedOverlaySizePercent = () => readPercent(
+      userSettings.overlaySize,
+      keys.overlaySize,
+      normalizeOverlaySizePercent,
+      defaults.overlaySize
+    );
+    const getSavedSliderThicknessPercent = () => readPercent(
+      userSettings.sliderThickness,
+      keys.sliderThickness,
+      normalizeSliderThicknessPercent,
+      defaults.sliderThickness
+    );
     function updateOverlayAppearance(overlay) {
       if (!overlay) return;
       const appearance = getVolumeAppearance();
@@ -2756,105 +2406,13 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         arc.setAttribute("stroke-width", classic ? "4" : "3");
       }
       const label = overlay.querySelector?.("#tm-volume-slider-value");
-      if (!label) return;
-      Object.assign(label.style, classic ? {
-        left: "36px",
-        top: "50%",
-        width: "58px",
-        height: "auto",
-        overflow: "visible",
-        clipPath: "none",
-        transform: "translateY(-50%)",
-        whiteSpace: "nowrap"
-      } : {
-        left: "0",
-        top: "0",
-        width: "1px",
-        height: "1px",
-        overflow: "hidden",
-        clipPath: "inset(50%)",
-        transform: "none",
-        whiteSpace: "nowrap"
-      });
-    }
-    function setVolumeAppearance(appearance) {
-      write(keys.appearance, normalizeVolumeAppearance(appearance) || "new");
-      updateOverlayAppearance(getOverlay());
-    }
-    function setSliderLocation(location) {
-      write(keys.location, normalizeSliderLocation(location) || "controls");
-      onPlacementChanged();
-    }
-    function getSavedVolumeStep() {
-      const savedStep = normalizeVolumeStep(read(keys.step));
-      if (savedStep) return savedStep;
-      return normalizeBooleanSetting(read(keys.legacySnap)) === true ? 5 : 1;
-    }
-    function getVolumeStep() {
-      const override = normalizeVolumeStep(userSettings.volumeStep);
-      if (override) return override;
-      const legacyOverride = normalizeBooleanSetting(userSettings.snapToFive);
-      if (legacyOverride !== null) return legacyOverride ? 5 : 1;
-      return getSavedVolumeStep();
+      if (label) Object.assign(label.style, classic ? CLASSIC_LABEL_STYLE : NEW_LABEL_STYLE);
     }
     function updateVolumeStepUi(overlay) {
       if (!overlay) return;
-      const step = getVolumeStep();
       const slider = overlay.querySelector?.("#tm-volume-slider-range");
-      if (slider) {
-        slider.dataset.tmVolumeStep = String(step);
-      }
+      if (slider) slider.dataset.tmVolumeStep = String(getVolumeStep());
       overlay.querySelector?.(".tm-slider-ticks")?._tmSliderTicksPopulate?.();
-    }
-    function setVolumeStep(step) {
-      write(keys.step, String(normalizeVolumeStep(step) || 1));
-      if (keys.legacySnap) remove(keys.legacySnap);
-      updateVolumeStepUi(getOverlay());
-    }
-    function isNormalizationEnabled() {
-      return normalizeBooleanSetting(userSettings.normalizeVolume) ?? read(keys.normalization) === "true";
-    }
-    function setNormalizationEnabled(enabled) {
-      write(keys.normalization, enabled ? "true" : "false");
-      onNormalizationChanged();
-    }
-    function isAlwaysExpandedEnabled() {
-      const override = normalizeBooleanSetting(userSettings.alwaysExpanded);
-      return override ?? read(keys.expanded) === "true";
-    }
-    function setAlwaysExpandedEnabled(enabled) {
-      write(keys.expanded, enabled ? "true" : "false");
-      const overlay = getOverlay();
-      if (!overlay) return;
-      clearExpandedHold(overlay);
-      if (enabled) setOverlayExpanded(overlay, true);
-      else collapseOverlayIfIdle(overlay);
-    }
-    function getSavedOverlayOpacityPercent(focused) {
-      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
-      const setting = focused ? userSettings.overlayOpacityFocused : userSettings.overlayOpacityUnfocused;
-      if (setting !== "saved") return normalizeOpacityPercent(setting, fallback);
-      return normalizeOpacityPercent(read(focused ? keys.activeOpacity : keys.idleOpacity), fallback);
-    }
-    function updateOverlayOpacity(overlay) {
-      if (!overlay) return;
-      overlay.style.opacity = isSliderOnVideo() ? String(getSavedOverlayOpacityPercent(isOverlayInteractionFocused(overlay)) / 100) : "1";
-      updateOverlaySize(overlay);
-    }
-    function setSavedOverlayOpacityPercent(focused, value) {
-      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
-      write(focused ? keys.activeOpacity : keys.idleOpacity, String(normalizeOpacityPercent(value, fallback)));
-      updateOverlayOpacity(getOverlay());
-    }
-    function resetSavedOverlayOpacityPercent(focused) {
-      remove(focused ? keys.activeOpacity : keys.idleOpacity);
-      updateOverlayOpacity(getOverlay());
-    }
-    function getSavedOverlaySizePercent() {
-      if (userSettings.overlaySize !== "saved") {
-        return normalizeOverlaySizePercent(userSettings.overlaySize, defaults.overlaySize);
-      }
-      return normalizeOverlaySizePercent(read(keys.overlaySize), defaults.overlaySize);
     }
     function updateOverlaySize(overlay) {
       if (!overlay) return;
@@ -2870,27 +2428,17 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         });
       }
     }
-    function syncOverlayTicks(overlay) {
-      overlay?.querySelector?.(".tm-slider-ticks")?._tmSliderTicksSync?.();
+    function isOverlayInteractionFocused(overlay) {
+      return overlay?.dataset.tmOptionsPreview === "thickness" || overlay?.dataset.tmOptionsPreview === "size" || overlay?.dataset.tmOptionsPreview === "opacity-active" || overlay?.dataset.tmDragging === "true" || overlay?.dataset.tmHovering === "true" || overlay?.matches?.(":hover") || overlay?.contains?.(document2.activeElement) && document2.activeElement.matches(":focus-visible");
     }
-    function setSavedOverlaySizePercent(value) {
-      write(keys.overlaySize, String(normalizeOverlaySizePercent(value, defaults.overlaySize)));
-      updateOverlaySize(getOverlay());
-    }
-    function resetSavedOverlaySizePercent() {
-      remove(keys.overlaySize);
-      updateOverlaySize(getOverlay());
-    }
-    function getSavedSliderThicknessPercent() {
-      if (userSettings.sliderThickness !== "saved") {
-        return normalizeSliderThicknessPercent(userSettings.sliderThickness, defaults.sliderThickness);
-      }
-      return normalizeSliderThicknessPercent(read(keys.sliderThickness), defaults.sliderThickness);
+    function updateOverlayOpacity(overlay) {
+      if (!overlay) return;
+      overlay.style.opacity = isSliderOnVideo() ? String(getSavedOverlayOpacityPercent(isOverlayInteractionFocused(overlay)) / 100) : "1";
+      updateOverlaySize(overlay);
     }
     function updateSliderThickness(overlay) {
       if (!overlay) return;
-      const pct = getSavedSliderThicknessPercent();
-      const trackPx = pct * 0.11;
+      const trackPx = getSavedSliderThicknessPercent() * 0.11;
       const thumbPx = Math.min(28, Math.max(14, trackPx * 2));
       const thickness = `${trackPx.toFixed(2)}px`;
       const thumbSize = `${thumbPx.toFixed(2)}px`;
@@ -2902,12 +2450,54 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       });
       syncOverlayTicks(overlay);
     }
-    function restoreOverlayPreview(overlay) {
+    function setVolumeSliderMode(mode) {
+      const normalized = normalizeVolumeSliderMode(mode) || "on";
+      write(keys.mode, normalized);
+      onModeChanged(normalized);
+    }
+    function setSliderLocation(location) {
+      write(keys.location, normalizeSliderLocation(location) || "controls");
+      onPlacementChanged();
+    }
+    function setVolumeAppearance(appearance) {
+      write(keys.appearance, normalizeVolumeAppearance(appearance) || "new");
+      updateOverlayAppearance(getOverlay());
+    }
+    function setVolumeStep(step) {
+      write(keys.step, String(normalizeVolumeStep(step) || 1));
+      if (keys.legacySnap) remove(keys.legacySnap);
+      updateVolumeStepUi(getOverlay());
+    }
+    function setNormalizationEnabled(enabled) {
+      write(keys.normalization, enabled ? "true" : "false");
+      onNormalizationChanged();
+    }
+    function applyExpandedSetting(overlay) {
       if (!overlay) return;
-      delete overlay.dataset.tmOptionsPreview;
-      if (isAlwaysExpandedEnabled()) setOverlayExpanded(overlay, true, true);
-      else collapseOverlayIfIdle(overlay);
-      updateOverlayOpacity(overlay);
+      clearExpandedHold?.(overlay);
+      if (isAlwaysExpandedEnabled()) setOverlayExpanded?.(overlay, true);
+      else collapseOverlayIfIdle?.(overlay);
+    }
+    function setAlwaysExpandedEnabled(enabled) {
+      write(keys.expanded, enabled ? "true" : "false");
+      applyExpandedSetting(getOverlay());
+    }
+    function setSavedOverlayOpacityPercent(focused, value) {
+      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
+      write(focused ? keys.activeOpacity : keys.idleOpacity, String(normalizeOpacityPercent(value, fallback)));
+      updateOverlayOpacity(getOverlay());
+    }
+    function resetSavedOverlayOpacityPercent(focused) {
+      remove(focused ? keys.activeOpacity : keys.idleOpacity);
+      updateOverlayOpacity(getOverlay());
+    }
+    function setSavedOverlaySizePercent(value) {
+      write(keys.overlaySize, String(normalizeOverlaySizePercent(value, defaults.overlaySize)));
+      updateOverlaySize(getOverlay());
+    }
+    function resetSavedOverlaySizePercent() {
+      remove(keys.overlaySize);
+      updateOverlaySize(getOverlay());
     }
     function setSavedSliderThicknessPercent(value) {
       write(keys.sliderThickness, String(normalizeSliderThicknessPercent(value, defaults.sliderThickness)));
@@ -2917,17 +2507,24 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       remove(keys.sliderThickness);
       updateSliderThickness(getOverlay());
     }
-    function beginThicknessSliderPreview() {
+    function restoreOverlayPreview(overlay) {
+      if (!overlay) return;
+      delete overlay.dataset.tmOptionsPreview;
+      if (isAlwaysExpandedEnabled()) setOverlayExpanded(overlay, true, true);
+      else collapseOverlayIfIdle(overlay);
+      updateOverlayOpacity(overlay);
+    }
+    function beginExpandedSliderPreview(kind) {
       const overlay = getOverlay();
       if (!overlay || isAlwaysExpandedEnabled()) return;
-      overlay.dataset.tmOptionsPreview = "thickness";
+      overlay.dataset.tmOptionsPreview = kind;
       clearExpandedHold(overlay);
       setOverlayExpanded(overlay, true, true);
       updateOverlayOpacity(overlay);
     }
-    function endThicknessSliderPreview() {
-      const overlay = document2.getElementById(overlayId);
-      if (overlay?.dataset.tmOptionsPreview !== "thickness") return;
+    function endExpandedSliderPreview(kind) {
+      const overlay = getExistingOverlay();
+      if (overlay?.dataset.tmOptionsPreview !== kind) return;
       restoreOverlayPreview(overlay);
     }
     function beginOpacitySliderPreview(focused) {
@@ -2939,24 +2536,42 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       updateOverlayOpacity(overlay);
     }
     function endOpacitySliderPreview() {
-      const overlay = document2.getElementById(overlayId);
+      const overlay = getExistingOverlay();
       if (!overlay?.dataset.tmOptionsPreview?.startsWith("opacity-")) return;
       restoreOverlayPreview(overlay);
     }
-    function isOverlayInteractionFocused(overlay) {
-      return overlay?.dataset.tmOptionsPreview === "thickness" || overlay?.dataset.tmOptionsPreview === "opacity-active" || overlay?.dataset.tmDragging === "true" || overlay?.dataset.tmHovering === "true" || overlay?.matches?.(":hover") || overlay?.contains?.(document2.activeElement) && document2.activeElement.matches(":focus-visible");
+    const watchedKeys = new Set(Object.values(keys).filter(Boolean));
+    const syncRules = [
+      [[keys.mode], () => onModeChanged?.(getVolumeSliderMode())],
+      [[keys.location], () => onPlacementChanged?.()],
+      [[keys.appearance], () => updateOverlayAppearance(getExistingOverlay())],
+      [[keys.step, keys.legacySnap], () => updateVolumeStepUi(getExistingOverlay())],
+      [[keys.expanded], () => applyExpandedSetting(getExistingOverlay())],
+      [[keys.idleOpacity, keys.activeOpacity], () => updateOverlayOpacity(getExistingOverlay())],
+      [[keys.overlaySize], () => updateOverlaySize(getExistingOverlay())],
+      [[keys.sliderThickness], () => updateSliderThickness(getExistingOverlay())],
+      [[keys.normalization], () => onNormalizationChanged?.()]
+    ];
+    function syncFromStorage(changedKey = null) {
+      if (changedKey !== null && !watchedKeys.has(changedKey)) return;
+      const keysToInvalidate = changedKey === null ? watchedKeys : [changedKey];
+      for (const key of keysToInvalidate) {
+        if (!sessionValues.get(key)?.unsaved) sessionValues.delete(key);
+      }
+      for (const [ruleKeys, apply] of syncRules) {
+        if (changedKey === null || ruleKeys.includes(changedKey)) apply();
+      }
+      onExternalChange?.(changedKey);
     }
-    function setVolumeSliderMode(mode) {
-      const normalizedMode = normalizeVolumeSliderMode(mode) || "on";
-      write(keys.mode, normalizedMode);
-      onModeChanged(normalizedMode);
-    }
-    const isOverlayEnabled = () => getVolumeSliderMode() !== "off";
-    const isNativeVolumeReplacementEnabled = () => getVolumeSliderMode() === "replace-native";
+    hostWindow?.addEventListener?.("storage", (event) => {
+      if (storage && event.storageArea && event.storageArea !== storage) return;
+      syncFromStorage(event.key ?? null);
+    });
     return {
       isNormalizationEnabled,
       setNormalizationEnabled,
       getVolumeSliderMode,
+      setVolumeSliderMode,
       isSliderOnVideo,
       setSliderLocation,
       getVolumeAppearance,
@@ -2975,94 +2590,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       getSavedSliderThicknessPercent,
       setSavedSliderThicknessPercent,
       resetSavedSliderThicknessPercent,
-      beginThicknessSliderPreview,
-      endThicknessSliderPreview,
+      beginThicknessSliderPreview: () => beginExpandedSliderPreview("thickness"),
+      endThicknessSliderPreview: () => endExpandedSliderPreview("thickness"),
+      beginSizeSliderPreview: () => beginExpandedSliderPreview("size"),
+      endSizeSliderPreview: () => endExpandedSliderPreview("size"),
       beginOpacitySliderPreview,
       endOpacitySliderPreview,
       updateSliderThickness,
       isOverlayInteractionFocused,
       updateOverlayOpacity,
-      setVolumeSliderMode,
       isOverlayEnabled,
-      isNativeVolumeReplacementEnabled
+      isNativeVolumeReplacementEnabled,
+      syncFromStorage
     };
-  }
-
-  // src/shared/options.js
-  var focusableSelector = [
-    'input:not(:disabled):not([tabindex="-1"])',
-    'button:not(:disabled):not([tabindex="-1"])',
-    'select:not(:disabled):not([tabindex="-1"])',
-    'textarea:not(:disabled):not([tabindex="-1"])',
-    '[tabindex]:not([tabindex="-1"])'
-  ].join(",");
-  function isHiddenFromFocus(element, boundary) {
-    const view = element.ownerDocument?.defaultView;
-    for (let current = element; current; current = current.parentElement) {
-      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return true;
-      const style = view?.getComputedStyle?.(current);
-      if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return true;
-      if (current === boundary) break;
-    }
-    return false;
-  }
-  function getOptionsPopupFocusable(popup) {
-    return Array.from(popup.querySelectorAll(focusableSelector)).filter((element) => !isHiddenFromFocus(element, popup));
-  }
-  function bindOptionsPopupKeyboard({ document: document2, popup, closePopup }) {
-    const handler = (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        closePopup(true);
-        return;
-      }
-      if (event.key !== "Tab") {
-        return;
-      }
-      const focusable = getOptionsPopupFocusable(popup);
-      if (!focusable.length) {
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document2.addEventListener("keydown", handler, true);
-    return () => document2.removeEventListener("keydown", handler, true);
-  }
-  function createOptionsButtonIconSvg(document2) {
-    const namespace = "http://www.w3.org/2000/svg";
-    const svg = document2.createElementNS(namespace, "svg");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("height", "24");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "24");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("focusable", "false");
-    for (const [row, x, y] of [["top", 15, 5], ["middle", 7, 11], ["bottom", 11, 17]]) {
-      const track = document2.createElementNS(namespace, "rect");
-      track.setAttribute("x", "3");
-      track.setAttribute("y", String(y));
-      track.setAttribute("width", "18");
-      track.setAttribute("height", "2");
-      track.setAttribute("fill", "#fff");
-      const handle = document2.createElementNS(namespace, "rect");
-      handle.setAttribute("class", `tm-options-handle tm-options-handle-${row}`);
-      handle.setAttribute("x", String(x));
-      handle.setAttribute("y", String(y - 2));
-      handle.setAttribute("width", "2");
-      handle.setAttribute("height", "6");
-      handle.setAttribute("fill", "#fff");
-      svg.append(track, handle);
-    }
-    return svg;
   }
 
   // src/shared/lifecycle.js
@@ -3138,6 +2678,354 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     return { getVideoElement, resetVideoElement, ensurePlayerPositioning };
   }
 
+  // src/shared/slider-interactions.js
+  function createVolumeControlElements({
+    document: document2,
+    overlay,
+    sliderId,
+    valueLabelId,
+    makeVolumeIndicatorSvg,
+    populateSliderTicks,
+    getVolumeStep
+  }) {
+    const iconCell = document2.createElement("button");
+    iconCell.type = "button";
+    iconCell.className = "tm-volume-icon-cell";
+    const indicator = document2.createElement("div");
+    indicator.className = "tm-volume-indicator";
+    indicator.appendChild(makeVolumeIndicatorSvg());
+    iconCell.appendChild(indicator);
+    const normalizationIcon = createNormalizationIcon(document2);
+    const normalizationDescription = document2.createElement("span");
+    normalizationDescription.className = "tm-normalization-description";
+    normalizationDescription.id = `${overlay.id}-normalization-description`;
+    normalizationDescription.textContent = normalizationIcon.dataset.tmTooltip;
+    iconCell.append(normalizationIcon, normalizationDescription);
+    const panelBg = document2.createElement("div");
+    panelBg.className = "tm-volume-panel-bg";
+    const topRow = document2.createElement("div");
+    topRow.className = "tm-volume-controls tm-volume-top-row";
+    const label = document2.createElement("div");
+    label.id = valueLabelId;
+    label.textContent = "100%";
+    topRow.appendChild(label);
+    const sliderWrap = document2.createElement("div");
+    sliderWrap.className = "tm-volume-controls tm-volume-slider-row";
+    Object.assign(sliderWrap.style, {
+      position: "relative",
+      height: "40px",
+      display: "flex",
+      alignItems: "center"
+    });
+    const tickOverlay = document2.createElement("div");
+    tickOverlay.className = "tm-slider-ticks";
+    populateSliderTicks(tickOverlay);
+    const sliderTrack = document2.createElement("div");
+    sliderTrack.className = "tm-slider-track";
+    const slider = document2.createElement("input");
+    slider.id = sliderId;
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.step = "1";
+    slider.dataset.tmVolumeStep = String(getVolumeStep());
+    Object.assign(slider.style, {
+      width: "100%",
+      display: "block",
+      margin: "0",
+      cursor: "pointer"
+    });
+    slider.setAttribute("aria-label", "Volume");
+    slider.setAttribute("aria-describedby", valueLabelId);
+    sliderWrap.append(sliderTrack, slider, tickOverlay);
+    overlay.append(panelBg, iconCell, topRow, sliderWrap);
+    return { iconCell, topRow, label, tickOverlay, slider };
+  }
+  function syncVolumeControl({ slider, label, overlay, value, muted, updateSliderBar, updateVolumeIndicator }) {
+    slider.value = String(value);
+    label.textContent = muted ? "Muted" : `${value}%`;
+    updateSliderBar(slider);
+    updateVolumeIndicator(overlay, value, muted);
+  }
+  function bindWheelVolumeStep({ target, slider, getVolumeStep, beforeApply, applyValue }) {
+    const pixelThreshold = 40;
+    const gestureGapMs = 250;
+    let accumulatedPixels = 0;
+    let lastDirection = 0;
+    let lastTime = 0;
+    const handler = (event) => {
+      if (event.ctrlKey || event.metaKey || event.defaultPrevented || !Number.isFinite(event.deltaY) || event.deltaY === 0) {
+        accumulatedPixels = 0;
+        lastDirection = 0;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const direction = event.deltaY < 0 ? 1 : -1;
+      if (direction !== lastDirection || event.timeStamp - lastTime > gestureGapMs) {
+        accumulatedPixels = 0;
+      }
+      lastDirection = direction;
+      lastTime = event.timeStamp;
+      accumulatedPixels += (event.deltaMode || 0) === 0 ? Math.min(Math.abs(event.deltaY), pixelThreshold) : pixelThreshold;
+      if (accumulatedPixels < pixelThreshold) {
+        return;
+      }
+      accumulatedPixels -= pixelThreshold;
+      const currentValue = Number(slider.value) || 0;
+      const step = event.shiftKey ? 1 : getVolumeStep();
+      const nextValue = stepVolume(currentValue, direction, step);
+      if (nextValue === currentValue) {
+        return;
+      }
+      beforeApply?.(event, nextValue);
+      slider.value = String(nextValue);
+      applyValue(nextValue);
+    };
+    target.addEventListener("wheel", handler, { passive: false });
+    return () => target.removeEventListener("wheel", handler, { passive: false });
+  }
+  function getMajorTickPressValue(slider, clientX, volumeStep) {
+    if (volumeStep !== 1 && volumeStep !== 2) return null;
+    if (!Number.isFinite(clientX)) return null;
+    const tickOverlay = slider?.parentElement?.querySelector?.(".tm-slider-ticks");
+    const overlayRect = tickOverlay?.getBoundingClientRect?.();
+    if (!overlayRect || !Number.isFinite(overlayRect.width) || overlayRect.width <= 0) return null;
+    const majorTicks = Array.from(tickOverlay.querySelectorAll?.(".tm-slider-tick-major") || []);
+    let nearestValue = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    for (const tick of majorTicks) {
+      const value = Number(tick.dataset?.tmTickPct);
+      const rect = tick.getBoundingClientRect?.();
+      if (!Number.isFinite(value) || !rect) continue;
+      const center = Number(rect.left) + Number(rect.width) / 2;
+      const distance = Math.abs(clientX - center);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestValue = value;
+      }
+    }
+    const majorTickSpacing = overlayRect.width / 10;
+    const hitRadius = Math.max(4, Math.min(8, majorTickSpacing * 0.3));
+    return nearestDistance <= hitRadius ? nearestValue : null;
+  }
+  function bindRangePointerInteraction({
+    window: window2,
+    slider,
+    overlay,
+    getVolumeStep,
+    readSteppedValue,
+    snapValue,
+    applyValue,
+    setExpanded,
+    updateOpacity,
+    collapseIfIdle,
+    onFinish,
+    finishLayout
+  }) {
+    let pointerStartX = 0;
+    let pointerStartY = 0;
+    let pointerStartValue = 0;
+    let pointerMoved = false;
+    let pointerDisplaced = false;
+    let clickSnapHandled = false;
+    let majorTickPressHandled = false;
+    let pointerActive = false;
+    let pointerShiftFine = false;
+    let lastReleaseShiftFine = false;
+    const snapMajorTickPressIfNeeded = (event) => {
+      if (pointerShiftFine || !pointerActive || pointerDisplaced || majorTickPressHandled) return false;
+      const pressedValue = getMajorTickPressValue(slider, event?.clientX ?? pointerStartX, getVolumeStep?.());
+      if (pressedValue === null) return false;
+      majorTickPressHandled = true;
+      clickSnapHandled = true;
+      const currentValue = Number(slider.value) || 0;
+      if (pressedValue !== currentValue) {
+        slider.value = String(pressedValue);
+        applyValue(pressedValue);
+      }
+      return true;
+    };
+    const snapDirectClickIfNeeded = (event) => {
+      if (event?.shiftKey || pointerShiftFine || lastReleaseShiftFine) return;
+      if (snapMajorTickPressIfNeeded(event)) return;
+      const currentValue = Number(slider.value) || 0;
+      if (clickSnapHandled || pointerMoved || currentValue === pointerStartValue) return;
+      const snappedValue = snapValue(currentValue);
+      slider.value = String(snappedValue);
+      applyValue(snappedValue);
+      clickSnapHandled = true;
+    };
+    const readPressAwareValue = () => {
+      if (pointerShiftFine || !pointerActive && lastReleaseShiftFine) {
+        const fineValue = clampVolume(Math.round(Number(slider.value) || 0));
+        slider.value = String(fineValue);
+        return fineValue;
+      }
+      const value = readSteppedValue(slider);
+      if (pointerActive && !pointerDisplaced && !majorTickPressHandled) {
+        const pressedValue = getMajorTickPressValue(slider, pointerStartX, getVolumeStep?.());
+        if (pressedValue !== null) {
+          slider.value = String(pressedValue);
+          majorTickPressHandled = true;
+          clickSnapHandled = true;
+          return pressedValue;
+        }
+      }
+      if (pointerActive && !pointerMoved && !clickSnapHandled && value !== pointerStartValue) {
+        clickSnapHandled = true;
+      }
+      return value;
+    };
+    const finish = (event) => {
+      if (!pointerActive) return;
+      const wasDragging = overlay.dataset.tmDragging === "true";
+      if (event?.shiftKey) pointerShiftFine = true;
+      lastReleaseShiftFine = pointerShiftFine;
+      if (event?.type === "pointerup" && wasDragging) snapDirectClickIfNeeded(event);
+      overlay.dataset.tmDragging = "false";
+      pointerActive = false;
+      pointerShiftFine = false;
+      onFinish?.(event, wasDragging);
+      if (finishLayout) {
+        finishLayout();
+        return;
+      }
+      updateOpacity();
+      collapseIfIdle();
+    };
+    const start = (event) => {
+      pointerStartX = event.clientX;
+      pointerStartY = event.clientY;
+      pointerStartValue = Number(slider.value) || 0;
+      pointerMoved = false;
+      pointerDisplaced = false;
+      clickSnapHandled = false;
+      majorTickPressHandled = false;
+      pointerActive = true;
+      pointerShiftFine = Boolean(event.shiftKey);
+      lastReleaseShiftFine = false;
+      overlay.dataset.tmDragging = "true";
+      setExpanded();
+      updateOpacity();
+    };
+    const move = (event) => {
+      if (pointerActive) {
+        pointerShiftFine = Boolean(event.shiftKey);
+      }
+      if (Math.abs(event.clientX - pointerStartX) > 1 || Math.abs(event.clientY - pointerStartY) > 1) {
+        pointerDisplaced = true;
+      }
+      if (Math.abs(event.clientX - pointerStartX) > 3 || Math.abs(event.clientY - pointerStartY) > 3) {
+        pointerMoved = true;
+      }
+    };
+    slider.addEventListener("pointerdown", start);
+    slider.addEventListener("pointermove", move);
+    slider.addEventListener("click", snapDirectClickIfNeeded);
+    window2.addEventListener("pointerup", finish, true);
+    window2.addEventListener("pointercancel", finish, true);
+    window2.addEventListener("blur", finish);
+    return {
+      readPressAwareValue,
+      readCommittedValue() {
+        const value = lastReleaseShiftFine ? clampVolume(Math.round(Number(slider.value) || 0)) : readSteppedValue(slider);
+        lastReleaseShiftFine = false;
+        slider.value = String(value);
+        return value;
+      },
+      dispose() {
+        slider.removeEventListener("pointerdown", start);
+        slider.removeEventListener("pointermove", move);
+        slider.removeEventListener("click", snapDirectClickIfNeeded);
+        window2.removeEventListener("pointerup", finish, true);
+        window2.removeEventListener("pointercancel", finish, true);
+        window2.removeEventListener("blur", finish);
+      }
+    };
+  }
+
+  // src/shared/options.js
+  var focusableSelector = [
+    'input:not(:disabled):not([tabindex="-1"])',
+    'button:not(:disabled):not([tabindex="-1"])',
+    'select:not(:disabled):not([tabindex="-1"])',
+    'textarea:not(:disabled):not([tabindex="-1"])',
+    '[tabindex]:not([tabindex="-1"])'
+  ].join(",");
+  function isHiddenFromFocus(element, boundary) {
+    const view = element.ownerDocument?.defaultView;
+    for (let current = element; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return true;
+      const style = view?.getComputedStyle?.(current);
+      if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return true;
+      if (current === boundary) break;
+    }
+    return false;
+  }
+  function getOptionsPopupFocusable(popup) {
+    return Array.from(popup.querySelectorAll(focusableSelector)).filter((element) => !isHiddenFromFocus(element, popup));
+  }
+  function bindOptionsPopupKeyboard({ document: document2, popup, closePopup }) {
+    const handler = (event) => {
+      if (event.key === "Escape") {
+        try {
+          if (popup.querySelector("select:open")) return;
+        } catch {
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        closePopup(true);
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const focusable = getOptionsPopupFocusable(popup);
+      if (!focusable.length) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document2.addEventListener("keydown", handler, true);
+    return () => document2.removeEventListener("keydown", handler, true);
+  }
+  function createOptionsButtonIconSvg(document2) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const svg = document2.createElementNS(namespace, "svg");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("height", "24");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    for (const [row, x, y] of [["top", 15, 5], ["middle", 7, 11], ["bottom", 11, 17]]) {
+      const track = document2.createElementNS(namespace, "rect");
+      track.setAttribute("x", "3");
+      track.setAttribute("y", String(y));
+      track.setAttribute("width", "18");
+      track.setAttribute("height", "2");
+      track.setAttribute("fill", "#fff");
+      const handle = document2.createElementNS(namespace, "rect");
+      handle.setAttribute("class", `tm-options-handle tm-options-handle-${row}`);
+      handle.setAttribute("x", String(x));
+      handle.setAttribute("y", String(y - 2));
+      handle.setAttribute("width", "2");
+      handle.setAttribute("height", "6");
+      handle.setAttribute("fill", "#fff");
+      svg.append(track, handle);
+    }
+    return svg;
+  }
+
   // src/shared/options-styles.js
   var OPTIONS_STYLE_TEMPLATE = String.raw`
             #{{optionsButtonId}} {
@@ -3153,8 +3041,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             }
             #{{optionsButtonId}} svg {
                 display: block;
-                height: 24px;
-                width: 24px;
+                height: {{optionsIconSize}};
+                width: {{optionsIconSize}};
             }
             #{{optionsButtonId}} .tm-options-handle {
                 transform: translateX(0);
@@ -3170,17 +3058,32 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 transform: translateX(-6px);
             }
             @media (prefers-reduced-motion: reduce) {
-                #{{optionsButtonId}} .tm-options-handle { transition: none; }
+                #{{optionsButtonId}} .tm-options-handle,
+                #{{optionsPopupId}} .tm-volume-options-normalization-collapse,
+                #{{optionsPopupId}} #tm-volume-options-normalization-details,
+                .tm-volume-options-checkbox,
+                .tm-volume-options-checkbox::after {
+                    animation: none;
+                    transition: none;
+                }
+                .tm-volume-options-row:active .tm-volume-options-checkbox::after {
+                    width: 14px;
+                }
+                .tm-volume-options-row[aria-checked="true"]:active .tm-volume-options-checkbox::after {
+                    transform: translateX(14px);
+                }
             }
             #{{optionsPopupId}} {
-                background: rgba(18, 18, 18, 0.97);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 8px;
-                box-shadow: 0 8px 32px rgba(0, 0, 0, 0.48);
+                background: rgba(20, 20, 22, 0.92);
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 10px;
+                box-shadow: 0 10px 34px rgba(0, 0, 0, 0.52);
                 color: #fff;
                 display: flex;
                 flex-direction: column;
-                font-family: Arial, sans-serif;
+                font-family: {{optionsFontFamily}};
                 font-size: 14px;
                 line-height: 1;
                 max-height: 70vh;
@@ -3282,11 +3185,41 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 outline: 2px solid {{accentDark}};
                 outline-offset: -2px;
             }
+            @keyframes tm-volume-options-fade-in {
+                from {
+                    opacity: 0;
+                }
+                to {
+                    opacity: 1;
+                }
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse {
+                display: grid;
+                grid-template-rows: 0fr;
+                margin-top: 0;
+                opacity: 0;
+                pointer-events: none;
+                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, visibility 0s linear 200ms;
+                visibility: hidden;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse[data-open="true"] {
+                grid-template-rows: 1fr;
+                margin-top: 6px;
+                opacity: 1;
+                pointer-events: auto;
+                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease 30ms, visibility 0s linear 0s;
+                visibility: visible;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse-inner {
+                min-height: 0;
+                overflow: hidden;
+            }
             #{{optionsPopupId}} .tm-volume-options-normalization-feedback {
                 background: rgba(255, 255, 255, 0.05);
                 border: 1px solid rgba(255, 255, 255, 0.09);
                 border-radius: 6px;
-                margin-top: 6px;
+                box-sizing: border-box;
+                min-height: calc(24px + 3 * 12px * 1.4);
                 padding: 8px 10px;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status {
@@ -3300,13 +3233,21 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 display: inline-block;
                 height: 6px;
                 margin-right: 7px;
+                transition: background-color 180ms ease;
                 vertical-align: 1px;
                 width: 6px;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="active"]::before {
                 background: #60cf83;
             }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="warning"]::before {
+                background: #f0b429;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="error"]::before {
+                background: #e85d5d;
+            }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
+                animation: tm-volume-options-fade-in 160ms ease;
                 white-space: pre-line;
             }
             #{{optionsPopupId}} .tm-volume-options-step-setting {
@@ -3443,27 +3384,38 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 background: rgba(255, 255, 255, 0.22);
                 border: 0;
                 border-radius: 10px;
+                box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
                 display: block;
                 flex-shrink: 0;
                 height: 18px;
                 position: relative;
+                transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1);
                 width: 32px;
             }
             .tm-volume-options-checkbox::after {
                 background: #fff;
-                border-radius: 50%;
+                border-radius: 999px;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
                 content: '';
                 height: 14px;
                 left: 2px;
                 position: absolute;
                 top: 2px;
+                transform: translateX(0);
+                transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 140ms ease;
                 width: 14px;
+            }
+            .tm-volume-options-row:active .tm-volume-options-checkbox::after {
+                width: 17px;
             }
             .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox {
                 background: {{accentDark}};
             }
             .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox::after {
-                left: 16px;
+                transform: translateX(14px);
+            }
+            .tm-volume-options-row[aria-checked="true"]:active .tm-volume-options-checkbox::after {
+                transform: translateX(11px);
             }
             .tm-volume-options-section-label + * {
                 padding-top: 2px;
@@ -3627,9 +3579,20 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 width: 14px;
             }
         `;
-  function getPlatformOptionsCss(platform, closeHideControlsClass) {
+  function getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass) {
     if (platform === "twitch") {
-      return `            .tm-volume-options-controls-shell-hold,
+      return `            #${optionsButtonId}-wrapper {
+                align-items: center;
+                display: inline-flex;
+                flex: 0 0 auto;
+                position: relative;
+            }
+            #${optionsButtonId} {
+                align-items: center;
+                display: inline-flex;
+                justify-content: center;
+            }
+            .tm-volume-options-controls-shell-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold #channel-player {
                 opacity: 1 !important;
@@ -3669,8 +3632,573 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       optionsButtonId,
       optionsPopupId,
       accentDark,
-      platformOptionsCss: getPlatformOptionsCss(platform, closeHideControlsClass)
+      optionsIconSize: platform === "twitch" ? "20px" : "24px",
+      optionsFontFamily: platform === "twitch" ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)' : '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif',
+      platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
     });
+  }
+
+  // src/shared/options-ui.js
+  var MODE_OPTIONS = [
+    ["on", "On"],
+    ["off", "Off"],
+    ["replace-native", "Replace native"]
+  ];
+  var APPEARANCE_OPTIONS = [
+    ["new", "New"],
+    ["classic", "Classic"]
+  ];
+  var PREVIEW_END_EVENTS = ["pointerup", "pointercancel", "mouseup", "touchend", "touchcancel"];
+  function getNormalizationStatusState(status) {
+    if (status.startsWith("Active")) return "active";
+    if (status.includes("unavailable") || status.includes("Another audio processor")) return "error";
+    if (status.includes("Click the player")) return "warning";
+    return "idle";
+  }
+  function createOptionsUi(dependencies) {
+    const {
+      document: document2,
+      optionsPopupId: OPTIONS_POPUP_ID,
+      refreshOptionsPopupState,
+      getVolumeSliderMode,
+      setVolumeSliderMode,
+      getVolumeAppearance,
+      setVolumeAppearance,
+      isNormalizationEnabled,
+      setNormalizationEnabled,
+      getNormalizationStatus,
+      getNormalizationDetails,
+      getVolumeStep,
+      setVolumeStep,
+      isAlwaysExpandedEnabled,
+      setAlwaysExpandedEnabled,
+      isSliderOnVideo,
+      setSliderLocation,
+      getSavedOverlayOpacityPercent,
+      setSavedOverlayOpacityPercent,
+      resetSavedOverlayOpacityPercent,
+      getSavedOverlaySizePercent,
+      setSavedOverlaySizePercent,
+      resetSavedOverlaySizePercent,
+      getSavedSliderThicknessPercent,
+      setSavedSliderThicknessPercent,
+      resetSavedSliderThicknessPercent,
+      beginThicknessSliderPreview,
+      endThicknessSliderPreview,
+      beginSizeSliderPreview,
+      endSizeSliderPreview,
+      beginOpacitySliderPreview,
+      endOpacitySliderPreview
+    } = dependencies;
+    const previewTargets = [document2, document2.defaultView].filter(Boolean);
+    let activePreview = null;
+    function el(tag, props = {}, ...children) {
+      const node = document2.createElement(tag);
+      for (const [key, value] of Object.entries(props)) {
+        if (value === void 0 || value === null) continue;
+        if (key === "attrs") {
+          for (const [attr, attrVal] of Object.entries(value)) node.setAttribute(attr, String(attrVal));
+        } else if (key === "on") {
+          for (const [type, handler] of Object.entries(value)) node.addEventListener(type, handler);
+        } else {
+          node[key] = value;
+        }
+      }
+      for (const child of children) {
+        if (child !== void 0 && child !== null && child !== false) node.append(child);
+      }
+      return node;
+    }
+    const buttonLabel = (text) => el("span", { className: "tm-volume-options-button-label", textContent: text });
+    const sectionLabel = (text) => el("div", { className: "tm-volume-options-section-label", textContent: text });
+    const getEnabledRadios = (group) => Array.from(group.querySelectorAll('[role="radio"]:not(:disabled)'));
+    function stopOptionsPreview() {
+      const preview = activePreview;
+      if (!preview) return;
+      activePreview = null;
+      for (const target of previewTargets) {
+        for (const type of PREVIEW_END_EVENTS) target.removeEventListener(type, stopOptionsPreview, true);
+      }
+      preview.onEnd?.();
+    }
+    function syncOptionsRadioGroups(popup) {
+      popup?.querySelectorAll('[role="radiogroup"]').forEach((group) => {
+        const radios = getEnabledRadios(group);
+        const tabStop = radios.find((radio) => radio.getAttribute("aria-checked") === "true") || radios[0];
+        group.querySelectorAll('[role="radio"]').forEach((radio) => {
+          radio.tabIndex = radio === tabStop ? 0 : -1;
+        });
+      });
+    }
+    function syncNormalizationStatus(popup) {
+      if (!popup) return;
+      const enabled = isNormalizationEnabled();
+      const statusEl = popup.querySelector("#tm-volume-options-normalization-status");
+      const status = getNormalizationStatus();
+      if (statusEl) {
+        if (statusEl.textContent !== status) statusEl.textContent = status;
+        statusEl.dataset.state = getNormalizationStatusState(status);
+      }
+      const collapse = popup.querySelector(".tm-volume-options-normalization-collapse");
+      if (collapse) {
+        collapse.dataset.open = enabled ? "true" : "false";
+        collapse.setAttribute("aria-hidden", enabled ? "false" : "true");
+      }
+      const detailsEl = popup.querySelector("#tm-volume-options-normalization-details");
+      const details = getNormalizationDetails();
+      if (detailsEl) {
+        if (detailsEl.textContent !== details) detailsEl.textContent = details;
+        detailsEl.hidden = !details;
+      }
+    }
+    function syncOptionsPopupState(popup) {
+      if (!popup) return;
+      const selectedMode = getVolumeSliderMode();
+      const selectedAppearance = getVolumeAppearance();
+      const selectedStep = getVolumeStep();
+      const onVideo = isSliderOnVideo();
+      const setChecked = (selector2, checked) => {
+        popup.querySelector(selector2)?.setAttribute("aria-checked", checked ? "true" : "false");
+      };
+      setChecked("#tm-volume-options-normalization", isNormalizationEnabled());
+      syncNormalizationStatus(popup);
+      const modeSelect = popup.querySelector("#tm-volume-options-mode");
+      if (modeSelect) modeSelect.value = selectedMode;
+      for (const [value] of APPEARANCE_OPTIONS) {
+        setChecked(`#tm-volume-options-appearance-${value}`, selectedAppearance === value);
+      }
+      for (const step of VOLUME_STEPS) {
+        setChecked(`#tm-volume-options-step-${step}`, selectedStep === step);
+      }
+      setChecked("#tm-volume-options-always-expanded", isAlwaysExpandedEnabled());
+      setChecked("#tm-volume-options-location-video", onVideo);
+      const onVideoDisplay = onVideo ? "" : "none";
+      for (const id of ["#tm-volume-options-opacity-section", "#tm-volume-options-size-section"]) {
+        const section = popup.querySelector(id);
+        if (section) section.style.display = onVideoDisplay;
+      }
+      const hint = popup.querySelector(".tm-volume-options-appearance-hint");
+      if (hint) hint.hidden = onVideo;
+      syncOptionsRadioGroups(popup);
+    }
+    function handleRadioNavigation(event) {
+      const radio = event.currentTarget;
+      const group = radio.closest('[role="radiogroup"]');
+      if (!group) return;
+      const radios = getEnabledRadios(group);
+      const currentIndex = radios.indexOf(radio);
+      if (currentIndex < 0) return;
+      let nextIndex;
+      if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIndex = (currentIndex - 1 + radios.length) % radios.length;
+      else if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (currentIndex + 1) % radios.length;
+      else if (event.key === "Home") nextIndex = 0;
+      else if (event.key === "End") nextIndex = radios.length - 1;
+      else return;
+      event.preventDefault();
+      event.stopPropagation();
+      const next = radios[nextIndex];
+      next.click();
+      next.focus();
+    }
+    function checkboxRow({ id, label, checked, onToggle, describedBy }) {
+      const row = el(
+        "button",
+        {
+          type: "button",
+          id,
+          className: "tm-volume-options-row",
+          attrs: {
+            role: "checkbox",
+            "aria-checked": checked ? "true" : "false",
+            ...describedBy ? { "aria-describedby": describedBy } : {}
+          },
+          on: {
+            click: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              const next = row.getAttribute("aria-checked") !== "true";
+              row.setAttribute("aria-checked", next ? "true" : "false");
+              onToggle(next);
+              refreshOptionsPopupState();
+            }
+          }
+        },
+        buttonLabel(label),
+        el("span", { className: "tm-volume-options-checkbox", attrs: { "aria-hidden": "true" } })
+      );
+      return row;
+    }
+    function radioGroup({ ariaLabel, options }) {
+      return el(
+        "div",
+        {
+          className: "tm-volume-options-segment",
+          attrs: { role: "radiogroup", "aria-label": ariaLabel }
+        },
+        ...options.map(({ id, label, checked, onSelect }) => el("button", {
+          type: "button",
+          id,
+          className: "tm-volume-options-radio",
+          tabIndex: checked ? 0 : -1,
+          attrs: { role: "radio", "aria-checked": checked ? "true" : "false" },
+          on: {
+            click: (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onSelect();
+              refreshOptionsPopupState();
+            },
+            keydown: handleRadioNavigation
+          }
+        }, buttonLabel(label)))
+      );
+    }
+    function rangeRow({
+      label,
+      ariaLabel,
+      resetAriaLabel,
+      min,
+      max,
+      step,
+      fallback,
+      getValue,
+      setValue,
+      resetValue,
+      onPreviewStart,
+      onPreviewEnd,
+      getFillPercent = (value) => value
+    }) {
+      const valueEl = el("span", { className: "tm-volume-options-opacity-value" });
+      const slider = el("input", {
+        type: "range",
+        min: String(min),
+        max: String(max),
+        step: String(step),
+        className: "tm-volume-options-opacity-slider",
+        attrs: { "aria-label": ariaLabel }
+      });
+      const refresh = () => {
+        const pct = getValue();
+        slider.value = String(pct);
+        slider.style.setProperty("--tm-opacity-fill", `${getFillPercent(pct)}%`);
+        valueEl.textContent = `${Math.round(pct)}%`;
+      };
+      refresh();
+      for (const type of ["click", "mousedown", "pointerdown", "keydown"]) {
+        slider.addEventListener(type, (event) => event.stopPropagation());
+      }
+      if (onPreviewStart || onPreviewEnd) {
+        const startPreview = (event) => {
+          if (activePreview?.slider === slider || event.type === "mousedown" && event.button !== 0) return;
+          stopOptionsPreview();
+          onPreviewStart?.();
+          activePreview = { slider, onEnd: onPreviewEnd };
+          for (const target of previewTargets) {
+            for (const type of PREVIEW_END_EVENTS) target.addEventListener(type, stopOptionsPreview, true);
+          }
+        };
+        for (const type of ["pointerdown", "mousedown", "touchstart"]) slider.addEventListener(type, startPreview);
+        slider.addEventListener("blur", (event) => {
+          if (activePreview?.slider !== slider || document2.getElementById(OPTIONS_POPUP_ID)?.contains(event.relatedTarget)) return;
+          stopOptionsPreview();
+        });
+      }
+      slider.addEventListener("input", () => {
+        const value = Number(slider.value);
+        const pct = Number.isFinite(value) ? value : fallback;
+        slider.style.setProperty("--tm-opacity-fill", `${getFillPercent(pct)}%`);
+        valueEl.textContent = `${Math.round(pct)}%`;
+        setValue(pct);
+      });
+      const resetBtn = el("button", {
+        type: "button",
+        className: "tm-volume-options-opacity-reset",
+        attrs: { "aria-label": resetAriaLabel },
+        on: {
+          click: (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            resetValue();
+            refresh();
+          }
+        }
+      }, buttonLabel("Reset"));
+      return el(
+        "div",
+        { className: "tm-volume-options-opacity-row" },
+        el(
+          "div",
+          { className: "tm-volume-options-opacity-label-group" },
+          el("span", { className: "tm-volume-options-opacity-name", textContent: label }),
+          valueEl
+        ),
+        el("div", { className: "tm-volume-options-opacity-controls" }, slider, resetBtn)
+      );
+    }
+    function buildModeSection() {
+      const select = el("select", {
+        id: "tm-volume-options-mode",
+        on: {
+          change: () => {
+            setVolumeSliderMode(select.value);
+            refreshOptionsPopupState();
+          },
+          keydown: (event) => event.stopPropagation()
+        }
+      }, ...MODE_OPTIONS.map(([value, textContent]) => el("option", { value, textContent })));
+      select.value = getVolumeSliderMode();
+      return el(
+        "div",
+        { className: "tm-volume-options-mode" },
+        el("label", { htmlFor: "tm-volume-options-mode", textContent: "Mode" }),
+        select
+      );
+    }
+    function buildGeneralPanel() {
+      const detailsText = getNormalizationDetails();
+      return [
+        el(
+          "div",
+          { className: "tm-volume-options-section" },
+          sectionLabel("Audio"),
+          el(
+            "div",
+            { className: "tm-volume-options-checklist" },
+            checkboxRow({
+              id: "tm-volume-options-normalization",
+              label: "Auto-normalize volume",
+              checked: isNormalizationEnabled(),
+              onToggle: setNormalizationEnabled,
+              describedBy: "tm-volume-options-normalization-help tm-volume-options-normalization-status"
+            })
+          ),
+          el("p", {
+            id: "tm-volume-options-normalization-help",
+            className: "tm-volume-options-help",
+            textContent: "Keeps sources closer in loudness. Your slider sets the listening level. Increases are limited to normal player volume.",
+            hidden: true
+          }),
+          el(
+            "div",
+            {
+              className: "tm-volume-options-normalization-collapse",
+              attrs: {
+                "data-open": isNormalizationEnabled() ? "true" : "false",
+                "aria-hidden": isNormalizationEnabled() ? "false" : "true"
+              }
+            },
+            el(
+              "div",
+              { className: "tm-volume-options-normalization-collapse-inner" },
+              el(
+                "div",
+                { className: "tm-volume-options-normalization-feedback" },
+                el("p", {
+                  id: "tm-volume-options-normalization-status",
+                  className: "tm-volume-options-help",
+                  attrs: { role: "status" },
+                  textContent: getNormalizationStatus()
+                }),
+                el("p", {
+                  id: "tm-volume-options-normalization-details",
+                  className: "tm-volume-options-help",
+                  attrs: { "aria-live": "off" },
+                  textContent: detailsText,
+                  hidden: !detailsText
+                })
+              )
+            )
+          ),
+          el(
+            "div",
+            { className: "tm-volume-options-step-setting", id: "tm-volume-options-step-section" },
+            sectionLabel("Adjustment step"),
+            radioGroup({
+              ariaLabel: "Volume adjustment step",
+              options: VOLUME_STEPS.map((step) => ({
+                id: `tm-volume-options-step-${step}`,
+                label: `${step}%`,
+                checked: getVolumeStep() === step,
+                onSelect: () => setVolumeStep(step)
+              }))
+            })
+          )
+        ),
+        el(
+          "div",
+          { className: "tm-volume-options-section" },
+          sectionLabel("Behavior"),
+          el(
+            "div",
+            { className: "tm-volume-options-checklist" },
+            checkboxRow({
+              id: "tm-volume-options-location-video",
+              label: "Show on video",
+              checked: isSliderOnVideo(),
+              onToggle: (next) => setSliderLocation(next ? "video" : "controls")
+            }),
+            checkboxRow({
+              id: "tm-volume-options-always-expanded",
+              label: "Always expanded",
+              checked: isAlwaysExpandedEnabled(),
+              onToggle: setAlwaysExpandedEnabled
+            })
+          )
+        )
+      ];
+    }
+    function buildAppearancePanel() {
+      const opacityRow = (label, focused) => rangeRow({
+        label,
+        ariaLabel: `${label} opacity`,
+        resetAriaLabel: `Reset ${label} opacity`,
+        min: 0,
+        max: 100,
+        step: 1,
+        fallback: 0,
+        getValue: () => getSavedOverlayOpacityPercent(focused),
+        setValue: (pct) => setSavedOverlayOpacityPercent(focused, pct),
+        resetValue: () => resetSavedOverlayOpacityPercent(focused),
+        onPreviewStart: () => beginOpacitySliderPreview?.(focused),
+        onPreviewEnd: endOpacitySliderPreview
+      });
+      return [
+        el(
+          "div",
+          { className: "tm-volume-options-section", id: "tm-volume-options-appearance-section" },
+          sectionLabel("Icon style"),
+          radioGroup({
+            ariaLabel: "Icon style",
+            options: APPEARANCE_OPTIONS.map(([value, label]) => ({
+              id: `tm-volume-options-appearance-${value}`,
+              label,
+              checked: getVolumeAppearance() === value,
+              onSelect: () => setVolumeAppearance(value)
+            }))
+          })
+        ),
+        el(
+          "div",
+          { className: "tm-volume-options-section", id: "tm-volume-options-thickness-section" },
+          sectionLabel("Bar thickness"),
+          rangeRow({
+            label: "Thickness",
+            ariaLabel: "Bar thickness",
+            resetAriaLabel: "Reset bar thickness",
+            min: 25,
+            max: 125,
+            step: 5,
+            fallback: 75,
+            getValue: getSavedSliderThicknessPercent,
+            setValue: setSavedSliderThicknessPercent,
+            resetValue: resetSavedSliderThicknessPercent,
+            onPreviewStart: beginThicknessSliderPreview,
+            onPreviewEnd: endThicknessSliderPreview,
+            getFillPercent: (pct) => pct - 25
+          })
+        ),
+        el(
+          "div",
+          { className: "tm-volume-options-section", id: "tm-volume-options-size-section" },
+          sectionLabel("On-video size"),
+          rangeRow({
+            label: "Size",
+            ariaLabel: "On-video size",
+            resetAriaLabel: "Reset on-video size",
+            min: 100,
+            max: 200,
+            step: 5,
+            fallback: 100,
+            getValue: getSavedOverlaySizePercent,
+            setValue: setSavedOverlaySizePercent,
+            resetValue: resetSavedOverlaySizePercent,
+            onPreviewStart: beginSizeSliderPreview,
+            onPreviewEnd: endSizeSliderPreview,
+            getFillPercent: (pct) => pct - 100
+          })
+        ),
+        el(
+          "div",
+          { className: "tm-volume-options-section", id: "tm-volume-options-opacity-section" },
+          sectionLabel("On-video opacity"),
+          opacityRow("Idle", false),
+          opacityRow("Active", true)
+        ),
+        el(
+          "p",
+          { className: "tm-volume-options-help tm-volume-options-appearance-hint" },
+          "To adjust size and opacity,",
+          el("br"),
+          "enable \u201CShow on video\u201D in General."
+        )
+      ];
+    }
+    function buildOptionsPopup() {
+      stopOptionsPreview();
+      const body = el("div", { className: "tm-volume-options-body" });
+      const tabSpecs = [
+        ["general", "General", buildGeneralPanel],
+        ["appearance", "Appearance", buildAppearancePanel]
+      ];
+      const panels = tabSpecs.map(([name, , buildContent]) => el("div", {
+        id: `tm-volume-options-panel-${name}`,
+        attrs: { role: "tabpanel", "aria-labelledby": `tm-volume-options-tab-${name}` }
+      }, ...buildContent()));
+      body.append(...panels);
+      const tabs = tabSpecs.map(([name, label], index) => el("button", {
+        type: "button",
+        id: `tm-volume-options-tab-${name}`,
+        className: "tm-volume-options-tab",
+        attrs: { role: "tab", "aria-controls": panels[index].id },
+        on: {
+          click: () => selectTab(index),
+          keydown: (event) => {
+            let next;
+            if (event.key === "ArrowLeft") next = (index + panels.length - 1) % panels.length;
+            else if (event.key === "ArrowRight") next = (index + 1) % panels.length;
+            else if (event.key === "Home") next = 0;
+            else if (event.key === "End") next = panels.length - 1;
+            else return;
+            event.preventDefault();
+            event.stopPropagation();
+            selectTab(next);
+            tabs[next].focus();
+          }
+        }
+      }, buttonLabel(label)));
+      function selectTab(index) {
+        stopOptionsPreview();
+        tabs.forEach((tab, i) => {
+          tab.setAttribute("aria-selected", i === index ? "true" : "false");
+          tab.tabIndex = i === index ? 0 : -1;
+          panels[i].hidden = i !== index;
+        });
+        body.scrollTop = 0;
+      }
+      selectTab(0);
+      return el(
+        "div",
+        {
+          id: OPTIONS_POPUP_ID,
+          tabIndex: -1,
+          hidden: true,
+          attrs: { role: "dialog", "aria-label": "Volume Slider Options" },
+          on: { click: (event) => event.stopPropagation() }
+        },
+        el(
+          "div",
+          { className: "tm-volume-options-header" },
+          el("div", { className: "tm-volume-options-title", textContent: "Volume Slider Options" })
+        ),
+        buildModeSection(),
+        el("div", {
+          className: "tm-volume-options-tabs",
+          attrs: { role: "tablist", "aria-label": "Volume settings" }
+        }, ...tabs),
+        body
+      );
+    }
+    return { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview };
   }
 
   // src/shared/slider-styles.js
@@ -3962,21 +4490,24 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
 }
 
 #{{overlayId}}.tm-collapsed .tm-volume-controls {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
 }
 
 #{{overlayId}}.tm-expanded .tm-volume-controls {
   opacity: 1;
   pointer-events: auto;
   visibility: visible;
-  transition: opacity 0.1s ease, visibility 0s linear 0s;
+  transform: translateX(0);
+  transition: opacity 0.16s ease 0.035s, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1) 0.02s, visibility 0s linear 0s;
 }
 
 #{{overlayId}} .tm-volume-top-row {
@@ -4063,12 +4594,31 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   background: rgba(255,255,255,0.46);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  #{{overlayId}},
+  #{{overlayId}} .tm-volume-controls,
+  #{{overlayId}} .tm-volume-icon-cell,
+  #{{overlayId}} input[type=range],
+  #{{overlayId}} input[type=range]::-webkit-slider-thumb,
+  #{{overlayId}} input[type=range]::-moz-range-thumb {
+    transition: none !important;
+  }
+  #{{overlayId}} .tm-volume-controls {
+    transform: none;
+  }
+}
+
         `;
   var YOUTUBE_LABEL_VISUAL_CSS = '  font: 500 14px/40px "YouTube Noto", Roboto, Arial, Helvetica, sans-serif;\n  color: #fff;\n  text-align: center;\n  text-shadow: 0 0 2px rgb(0, 0, 0);\n  user-select: none;\n  letter-spacing: 0;\n';
   function getSliderPlatformStyles(platform, overlayId) {
     if (platform !== "twitch") {
       return {
-        platformFootprintCss: "",
+        platformFootprintCss: `
+#movie_player.ytp-delhi-modern #${overlayId} .tm-volume-panel-bg {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+`,
         compactCss: "\n",
         smallDefaultSelectors: `#${overlayId}`,
         smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic`,
@@ -4141,248 +4691,492 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     });
   }
 
-  // src/shared/slider-interactions.js
-  function createVolumeControlElements({
+  // src/shared/platform-controller.js
+  var SHARED_IDS = Object.freeze({
+    overlayId: "tm-volume-slider-overlay",
+    sliderId: "tm-volume-slider-range",
+    valueLabelId: "tm-volume-slider-value",
+    optionsStyleId: "tm-volume-options-style",
+    optionsButtonId: "tm-volume-options-button",
+    optionsPopupId: "tm-volume-options-popup"
+  });
+  var SHARED_DEFAULTS = Object.freeze({
+    idleOpacity: 45,
+    activeOpacity: 95,
+    overlaySize: 100,
+    sliderThickness: 75
+  });
+  function createPlatformStorageConfig(prefix) {
+    return {
+      volumeKey: `tm-${prefix}-volume`,
+      muteKey: `tm-${prefix}-muted`,
+      keys: {
+        normalization: `tm-${prefix}-volume-slider-normalization`,
+        mode: `tm-${prefix}-volume-slider-mode`,
+        location: `tm-${prefix}-volume-slider-location`,
+        step: `tm-${prefix}-volume-slider-step`,
+        legacySnap: `tm-${prefix}-volume-slider-snap-to-5`,
+        expanded: `tm-${prefix}-volume-slider-always-expanded`,
+        idleOpacity: `tm-${prefix}-volume-slider-opacity-idle`,
+        activeOpacity: `tm-${prefix}-volume-slider-opacity-active`,
+        overlaySize: `tm-${prefix}-volume-slider-size`,
+        sliderThickness: `tm-${prefix}-volume-slider-thickness`,
+        appearance: `tm-${prefix}-volume-slider-appearance`
+      },
+      legacyCleanupKeys: [
+        `tm-${prefix}-overlay-enabled`,
+        `tm-${prefix}-volume-slider-replace-placement`,
+        `tm-${prefix}-volume-slider-normalization-boost`
+      ]
+    };
+  }
+  function createDefaultUserSettings() {
+    return {
+      volumeSliderMode: "saved",
+      sliderLocation: "saved",
+      volumeStep: "saved",
+      alwaysExpanded: "saved",
+      overlayOpacityUnfocused: "saved",
+      overlayOpacityFocused: "saved",
+      overlaySize: "saved",
+      sliderThickness: "saved",
+      volumeAppearance: "saved",
+      normalizeVolume: "saved"
+    };
+  }
+  function isEditableTarget(target) {
+    return Boolean(
+      target?.isContentEditable || target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')
+    );
+  }
+  function mutationAddsVideo(mutations) {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType === 1 && (node.tagName === "VIDEO" || Boolean(node.querySelector?.("video")))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  function createOptionsButtonController({
     document: document2,
+    platform,
+    styleId,
+    optionsButtonId,
+    optionsPopupId,
+    accentDark,
+    closeHideControlsClass = "",
+    getVolumeSliderMode,
+    getSlot,
+    configureButton,
+    wrapButton = false,
+    onTogglePopup,
+    onClosePopup,
+    onInjected
+  }) {
+    const wrapperId = `${optionsButtonId}-wrapper`;
+    function ensureOptionsStyles() {
+      installOptionsStyles({
+        document: document2,
+        platform,
+        styleId,
+        optionsButtonId,
+        optionsPopupId,
+        accentDark,
+        closeHideControlsClass
+      });
+    }
+    function updateOptionsButtonState(btn = document2.getElementById(optionsButtonId)) {
+      if (!btn) return;
+      const mode = getVolumeSliderMode();
+      const label = "Volume Slider Options";
+      if (btn.dataset.tmVolumeMode !== mode) btn.dataset.tmVolumeMode = mode;
+      if (btn.getAttribute("aria-label") !== label) btn.setAttribute("aria-label", label);
+      if (btn.dataset.tmTooltip !== label) btn.dataset.tmTooltip = label;
+      if (btn.hasAttribute("title")) btn.removeAttribute("title");
+    }
+    function isOptionsButtonInPreferredSlot() {
+      const slot = getSlot();
+      if (!slot?.host || !slot?.anchor) return false;
+      const mounted = document2.getElementById(wrapButton ? wrapperId : optionsButtonId);
+      return Boolean(mounted && mounted.parentElement === slot.host && mounted.nextElementSibling === slot.anchor);
+    }
+    function removeVolumeOptionsButton() {
+      document2.getElementById(wrapButton ? wrapperId : optionsButtonId)?.remove();
+      onClosePopup();
+    }
+    function injectVolumeOptionsButton() {
+      ensureOptionsStyles();
+      const slot = getSlot({ forInject: true });
+      if (slot?.remove) {
+        removeVolumeOptionsButton();
+        return;
+      }
+      if (!slot?.host || !slot?.anchor) return;
+      slot.onBeforeInsert?.();
+      const mountedId = wrapButton ? wrapperId : optionsButtonId;
+      const existing = document2.getElementById(mountedId);
+      if (existing && existing.parentElement === slot.host && existing.nextElementSibling === slot.anchor) {
+        updateOptionsButtonState();
+        return;
+      }
+      if (wrapButton && existing && existing.querySelector(`#${optionsButtonId}`)) {
+        slot.host.insertBefore(existing, slot.anchor);
+        updateOptionsButtonState();
+        return;
+      }
+      existing?.remove();
+      const btn = document2.createElement("button");
+      btn.id = optionsButtonId;
+      btn.type = "button";
+      btn.setAttribute("aria-haspopup", "true");
+      btn.setAttribute("aria-expanded", "false");
+      configureButton?.(btn, slot);
+      btn.appendChild(createOptionsButtonIconSvg(document2));
+      updateOptionsButtonState(btn);
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onTogglePopup();
+      });
+      if (wrapButton) {
+        const wrapper = document2.createElement("div");
+        wrapper.id = wrapperId;
+        wrapper.appendChild(btn);
+        slot.host.insertBefore(wrapper, slot.anchor);
+      } else {
+        slot.host.insertBefore(btn, slot.anchor);
+      }
+      onInjected?.();
+    }
+    return {
+      ensureOptionsStyles,
+      updateOptionsButtonState,
+      isOptionsButtonInPreferredSlot,
+      injectVolumeOptionsButton,
+      removeVolumeOptionsButton
+    };
+  }
+  function createOptionsPopupController({
+    document: document2,
+    window: window2,
+    optionsButtonId,
+    optionsPopupId,
+    ensureOptionsStyles,
+    ensurePlayerPositioning,
+    getHost,
+    getAnchorBottomPx,
+    beforeOpen,
+    onOpen,
+    onClose,
+    onOutsideClick,
+    optionsUiConfig
+  }) {
+    let outsideHandler = null;
+    let keyboardCleanup = null;
+    let repositionHandler = null;
+    let opener = null;
+    const getOptionsPopup = () => document2.getElementById(optionsPopupId);
+    const isOptionsPopupOpen = () => {
+      const popup = getOptionsPopup();
+      return Boolean(popup) && !popup.hasAttribute("hidden");
+    };
+    const {
+      buildOptionsPopup,
+      syncOptionsPopupState,
+      syncNormalizationStatus,
+      stopOptionsPreview
+    } = createOptionsUi({
+      document: document2,
+      optionsPopupId,
+      refreshOptionsPopupState,
+      ...optionsUiConfig
+    });
+    function refreshOptionsPopupState() {
+      syncOptionsPopupState(getOptionsPopup());
+    }
+    function ensureOptionsPopup() {
+      const host = getHost();
+      if (!host) return null;
+      let popup = getOptionsPopup();
+      if (!popup || !popup.isConnected) {
+        closeVolumeOptionsPopup();
+        popup?.remove();
+        popup = buildOptionsPopup();
+        ensurePlayerPositioning(host);
+        host.appendChild(popup);
+      }
+      return popup;
+    }
+    function positionOptionsPopup(popup, resetScroll = false) {
+      const btn = document2.getElementById(optionsButtonId);
+      const host = getHost();
+      if (!btn || !host || !popup) return;
+      const hostRect = host.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const bottomPx = getAnchorBottomPx ? getAnchorBottomPx(hostRect, btnRect, host) : hostRect.bottom - btnRect.top + 8;
+      popup.style.right = `${Math.max(8, hostRect.right - btnRect.right)}px`;
+      popup.style.bottom = `${Math.max(8, bottomPx)}px`;
+      popup.style.left = "auto";
+      popup.style.top = "auto";
+      const margin = 8;
+      const viewportHeight = window2.visualViewport?.height ?? window2.innerHeight;
+      const hostHeight = hostRect.height - Math.max(margin, bottomPx) - margin;
+      popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(hostHeight, viewportHeight - margin * 2)))}px`;
+      const body = popup.querySelector(".tm-volume-options-body");
+      if (!body) return;
+      if (resetScroll) body.scrollTop = 0;
+      else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
+    }
+    function openVolumeOptionsPopup() {
+      beforeOpen?.();
+      ensureOptionsStyles();
+      const popup = ensureOptionsPopup();
+      if (!popup) return;
+      opener = document2.activeElement;
+      refreshOptionsPopupState();
+      popup.removeAttribute("hidden");
+      positionOptionsPopup(popup, true);
+      onOpen?.(popup);
+      document2.getElementById(optionsButtonId)?.setAttribute("aria-expanded", "true");
+      popup.focus({ preventScroll: true });
+      if (!outsideHandler) {
+        outsideHandler = (event) => {
+          const btn = document2.getElementById(optionsButtonId);
+          if (popup.contains(event.target) || btn?.contains(event.target)) return;
+          onOutsideClick(event, closeVolumeOptionsPopup);
+        };
+        document2.addEventListener("click", outsideHandler, true);
+      }
+      if (!keyboardCleanup) {
+        keyboardCleanup = bindOptionsPopupKeyboard({ document: document2, popup, closePopup: closeVolumeOptionsPopup });
+      }
+      if (!repositionHandler) {
+        repositionHandler = () => positionOptionsPopup(popup);
+        window2.addEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.addEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.addEventListener("scroll", repositionHandler, true);
+      }
+    }
+    function closeVolumeOptionsPopup(restoreFocus = false) {
+      stopOptionsPreview();
+      const popup = getOptionsPopup();
+      if (popup) {
+        if (popup.contains(document2.activeElement)) document2.activeElement.blur();
+        popup.setAttribute("hidden", "");
+      }
+      onClose?.();
+      document2.getElementById(optionsButtonId)?.setAttribute("aria-expanded", "false");
+      if (outsideHandler) {
+        document2.removeEventListener("click", outsideHandler, true);
+        outsideHandler = null;
+      }
+      keyboardCleanup?.();
+      keyboardCleanup = null;
+      if (repositionHandler) {
+        window2.removeEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.removeEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.removeEventListener("scroll", repositionHandler, true);
+        repositionHandler = null;
+      }
+      if (restoreFocus) {
+        const fallback = document2.getElementById(optionsButtonId);
+        (opener?.isConnected ? opener : fallback)?.focus();
+      }
+      opener = null;
+    }
+    function toggleVolumeOptionsPopup() {
+      if (isOptionsPopupOpen()) closeVolumeOptionsPopup();
+      else openVolumeOptionsPopup();
+    }
+    return {
+      getOptionsPopup,
+      isOptionsPopupOpen,
+      refreshOptionsPopupState,
+      syncNormalizationStatus,
+      stopOptionsPreview,
+      ensureOptionsPopup,
+      positionOptionsPopup,
+      openVolumeOptionsPopup,
+      closeVolumeOptionsPopup,
+      toggleVolumeOptionsPopup
+    };
+  }
+  function bindSharedOverlayControls({
+    document: document2,
+    window: window2,
     overlay,
+    cleanupRegistry,
     sliderId,
     valueLabelId,
     makeVolumeIndicatorSvg,
     populateSliderTicks,
-    getVolumeStep
-  }) {
-    const iconCell = document2.createElement("button");
-    iconCell.type = "button";
-    iconCell.className = "tm-volume-icon-cell";
-    const indicator = document2.createElement("div");
-    indicator.className = "tm-volume-indicator";
-    indicator.appendChild(makeVolumeIndicatorSvg());
-    iconCell.appendChild(indicator);
-    const normalizationIcon = createNormalizationIcon(document2);
-    const normalizationDescription = document2.createElement("span");
-    normalizationDescription.className = "tm-normalization-description";
-    normalizationDescription.id = `${overlay.id}-normalization-description`;
-    normalizationDescription.textContent = normalizationIcon.dataset.tmTooltip;
-    iconCell.append(normalizationIcon, normalizationDescription);
-    const panelBg = document2.createElement("div");
-    panelBg.className = "tm-volume-panel-bg";
-    const topRow = document2.createElement("div");
-    topRow.className = "tm-volume-controls tm-volume-top-row";
-    const label = document2.createElement("div");
-    label.id = valueLabelId;
-    label.textContent = "100%";
-    topRow.appendChild(label);
-    const sliderWrap = document2.createElement("div");
-    sliderWrap.className = "tm-volume-controls tm-volume-slider-row";
-    Object.assign(sliderWrap.style, {
-      position: "relative",
-      height: "40px",
-      display: "flex",
-      alignItems: "center"
-    });
-    const tickOverlay = document2.createElement("div");
-    tickOverlay.className = "tm-slider-ticks";
-    populateSliderTicks(tickOverlay);
-    const sliderTrack = document2.createElement("div");
-    sliderTrack.className = "tm-slider-track";
-    const slider = document2.createElement("input");
-    slider.id = sliderId;
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = "100";
-    slider.step = "1";
-    slider.dataset.tmVolumeStep = String(getVolumeStep());
-    Object.assign(slider.style, {
-      width: "100%",
-      display: "block",
-      margin: "0",
-      cursor: "pointer"
-    });
-    slider.setAttribute("aria-label", "Volume");
-    slider.setAttribute("aria-describedby", valueLabelId);
-    sliderWrap.append(sliderTrack, slider, tickOverlay);
-    overlay.append(panelBg, iconCell, topRow, sliderWrap);
-    return { iconCell, topRow, label, tickOverlay, slider };
-  }
-  function syncVolumeControl({ slider, label, overlay, value, muted, updateSliderBar, updateVolumeIndicator }) {
-    slider.value = String(value);
-    label.textContent = muted ? "Muted" : `${value}%`;
-    updateSliderBar(slider);
-    updateVolumeIndicator(overlay, value, muted);
-  }
-  function bindWheelVolumeStep({ target, slider, getVolumeStep, beforeApply, applyValue }) {
-    const pixelThreshold = 40;
-    const gestureGapMs = 250;
-    let accumulatedPixels = 0;
-    let lastDirection = 0;
-    let lastTime = 0;
-    const handler = (event) => {
-      if (event.ctrlKey || event.metaKey || event.defaultPrevented || !Number.isFinite(event.deltaY) || event.deltaY === 0) {
-        accumulatedPixels = 0;
-        lastDirection = 0;
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const direction = event.deltaY < 0 ? 1 : -1;
-      if (direction !== lastDirection || event.timeStamp - lastTime > gestureGapMs) {
-        accumulatedPixels = 0;
-      }
-      lastDirection = direction;
-      lastTime = event.timeStamp;
-      accumulatedPixels += (event.deltaMode || 0) === 0 ? Math.min(Math.abs(event.deltaY), pixelThreshold) : pixelThreshold;
-      if (accumulatedPixels < pixelThreshold) {
-        return;
-      }
-      accumulatedPixels -= pixelThreshold;
-      const currentValue = Number(slider.value) || 0;
-      const step = getVolumeStep();
-      const nextValue = stepVolume(currentValue, direction, step);
-      if (nextValue === currentValue) {
-        return;
-      }
-      beforeApply?.(event, nextValue);
-      slider.value = String(nextValue);
-      applyValue(nextValue);
-    };
-    target.addEventListener("wheel", handler, { passive: false });
-    return () => target.removeEventListener("wheel", handler, { passive: false });
-  }
-  function getMajorTickPressValue(slider, clientX, volumeStep) {
-    if (volumeStep !== 1 && volumeStep !== 2) return null;
-    if (!Number.isFinite(clientX)) return null;
-    const tickOverlay = slider?.parentElement?.querySelector?.(".tm-slider-ticks");
-    const overlayRect = tickOverlay?.getBoundingClientRect?.();
-    if (!overlayRect || !Number.isFinite(overlayRect.width) || overlayRect.width <= 0) return null;
-    const majorTicks = Array.from(tickOverlay.querySelectorAll?.(".tm-slider-tick-major") || []);
-    let nearestValue = null;
-    let nearestDistance = Number.POSITIVE_INFINITY;
-    for (const tick of majorTicks) {
-      const value = Number(tick.dataset?.tmTickPct);
-      const rect = tick.getBoundingClientRect?.();
-      if (!Number.isFinite(value) || !rect) continue;
-      const center = Number(rect.left) + Number(rect.width) / 2;
-      const distance = Math.abs(clientX - center);
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearestValue = value;
-      }
-    }
-    const majorTickSpacing = overlayRect.width / 10;
-    const hitRadius = Math.max(4, Math.min(8, majorTickSpacing * 0.3));
-    return nearestDistance <= hitRadius ? nearestValue : null;
-  }
-  function bindRangePointerInteraction({
-    window: window2,
-    slider,
-    overlay,
     getVolumeStep,
-    readSteppedValue,
-    snapValue,
-    applyValue,
-    setExpanded,
-    updateOpacity,
-    collapseIfIdle,
-    onFinish,
-    finishLayout
+    readSteppedSliderValue,
+    setOverlayExpanded,
+    updateOverlayOpacity,
+    collapseOverlayIfIdle,
+    clearExpandedHold,
+    isVideoSurfaceClick,
+    onMouseEnter,
+    onMuteClick,
+    beforeWheelApply,
+    onBeforeSliderInput,
+    onAfterSliderChange,
+    onPointerFinish,
+    finishPointerLayout,
+    applySliderValue,
+    cancelScheduledSaveVolume,
+    saveVolume
   }) {
-    let pointerStartX = 0;
-    let pointerStartY = 0;
-    let pointerStartValue = 0;
-    let pointerMoved = false;
-    let pointerDisplaced = false;
-    let clickSnapHandled = false;
-    let majorTickPressHandled = false;
-    let pointerActive = false;
-    const snapMajorTickPressIfNeeded = (event) => {
-      if (!pointerActive || pointerDisplaced || majorTickPressHandled) return false;
-      const pressedValue = getMajorTickPressValue(slider, event?.clientX ?? pointerStartX, getVolumeStep?.());
-      if (pressedValue === null) return false;
-      majorTickPressHandled = true;
-      clickSnapHandled = true;
-      const currentValue = Number(slider.value) || 0;
-      if (pressedValue !== currentValue) {
-        slider.value = String(pressedValue);
-        applyValue(pressedValue);
-      }
-      return true;
+    let hasPointerIntent = false;
+    const markPointerIntent = () => {
+      hasPointerIntent = true;
+      window2.removeEventListener("pointermove", markPointerIntent, true);
     };
-    const snapDirectClickIfNeeded = (event) => {
-      if (snapMajorTickPressIfNeeded(event)) return;
-      const currentValue = Number(slider.value) || 0;
-      if (clickSnapHandled || pointerMoved || currentValue === pointerStartValue) return;
-      const snappedValue = snapValue(currentValue);
-      slider.value = String(snappedValue);
-      applyValue(snappedValue);
-      clickSnapHandled = true;
-    };
-    const readPressAwareValue = () => {
-      const value = readSteppedValue(slider);
-      if (pointerActive && !pointerDisplaced && !majorTickPressHandled) {
-        const pressedValue = getMajorTickPressValue(slider, pointerStartX, getVolumeStep?.());
-        if (pressedValue !== null) {
-          slider.value = String(pressedValue);
-          majorTickPressHandled = true;
-          clickSnapHandled = true;
-          return pressedValue;
-        }
-      }
-      if (pointerActive && !pointerMoved && !clickSnapHandled && value !== pointerStartValue) {
-        clickSnapHandled = true;
-      }
-      return value;
-    };
-    const finish = (event) => {
-      if (!pointerActive) return;
-      const wasDragging = overlay.dataset.tmDragging === "true";
-      if (event?.type === "pointerup" && wasDragging) snapDirectClickIfNeeded();
-      overlay.dataset.tmDragging = "false";
-      pointerActive = false;
-      onFinish?.(event, wasDragging);
-      if (finishLayout) {
-        finishLayout();
-        return;
-      }
-      updateOpacity();
-      collapseIfIdle();
-    };
-    const start = (event) => {
-      pointerStartX = event.clientX;
-      pointerStartY = event.clientY;
-      pointerStartValue = Number(slider.value) || 0;
-      pointerMoved = false;
-      pointerDisplaced = false;
-      clickSnapHandled = false;
-      majorTickPressHandled = false;
-      pointerActive = true;
-      overlay.dataset.tmDragging = "true";
-      setExpanded();
-      updateOpacity();
-    };
-    const move = (event) => {
-      if (Math.abs(event.clientX - pointerStartX) > 1 || Math.abs(event.clientY - pointerStartY) > 1) {
-        pointerDisplaced = true;
-      }
-      if (Math.abs(event.clientX - pointerStartX) > 3 || Math.abs(event.clientY - pointerStartY) > 3) {
-        pointerMoved = true;
-      }
-    };
-    slider.addEventListener("pointerdown", start);
-    slider.addEventListener("pointermove", move);
-    slider.addEventListener("click", snapDirectClickIfNeeded);
-    window2.addEventListener("pointerup", finish, true);
-    window2.addEventListener("pointercancel", finish, true);
-    window2.addEventListener("blur", finish);
+    cleanupRegistry.listen(window2, "pointermove", markPointerIntent, true);
+    overlay.addEventListener("mouseenter", () => {
+      if (!hasPointerIntent) return;
+      overlay.dataset.tmHovering = "true";
+      setOverlayExpanded(overlay, true);
+      updateOverlayOpacity(overlay);
+      onMouseEnter?.(overlay);
+    });
+    overlay.addEventListener("mouseleave", () => {
+      overlay.dataset.tmHovering = "false";
+      collapseOverlayIfIdle(overlay);
+      updateOverlayOpacity(overlay);
+    });
+    overlay.addEventListener("focusin", () => {
+      setOverlayExpanded(overlay, true);
+      updateOverlayOpacity(overlay);
+    });
+    overlay.addEventListener("focusout", () => {
+      collapseOverlayIfIdle(overlay);
+      updateOverlayOpacity(overlay);
+    });
+    cleanupRegistry.listen(document2, "click", (event) => {
+      if (overlay.dataset.tmKeepExpanded !== "true" || !isVideoSurfaceClick(event)) return;
+      clearExpandedHold(overlay);
+      setOverlayExpanded(overlay, false);
+    }, true);
+    const elements = createVolumeControlElements({
+      document: document2,
+      overlay,
+      sliderId,
+      valueLabelId,
+      makeVolumeIndicatorSvg,
+      populateSliderTicks,
+      getVolumeStep
+    });
+    const { iconCell, tickOverlay, slider } = elements;
+    cleanupRegistry.add(() => tickOverlay._tmSliderTicksCleanup?.());
+    iconCell.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    iconCell.addEventListener("click", (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+      onMuteClick(elements);
+    });
+    cleanupRegistry.add(bindWheelVolumeStep({
+      target: overlay,
+      slider,
+      getVolumeStep,
+      beforeApply: beforeWheelApply,
+      applyValue: applySliderValue
+    }));
+    const rangePointer = bindRangePointerInteraction({
+      window: window2,
+      slider,
+      overlay,
+      getVolumeStep,
+      readSteppedValue: readSteppedSliderValue,
+      snapValue: (value) => snapToStep(value, getVolumeStep()),
+      applyValue: applySliderValue,
+      setExpanded: () => setOverlayExpanded(overlay, true),
+      updateOpacity: () => updateOverlayOpacity(overlay),
+      collapseIfIdle: () => collapseOverlayIfIdle(overlay),
+      onFinish: onPointerFinish,
+      finishLayout: finishPointerLayout
+    });
+    cleanupRegistry.add(() => rangePointer.dispose());
+    slider.addEventListener("input", () => {
+      onBeforeSliderInput?.();
+      applySliderValue(rangePointer.readPressAwareValue());
+    });
+    slider.addEventListener("change", () => {
+      onBeforeSliderInput?.();
+      applySliderValue(rangePointer.readCommittedValue());
+      cancelScheduledSaveVolume();
+      saveVolume(Number(slider.value) || 0);
+      onAfterSliderChange?.(overlay);
+    });
+    return elements;
+  }
+  function createSliderStylesInstaller({ document: document2, platform, overlayId, valueLabelId, panelDropShadow }) {
+    return () => installVolumeSliderStyles({ document: document2, platform, overlayId, valueLabelId, panelDropShadow });
+  }
+  function createAttachObserverController({
+    document: document2,
+    window: window2,
+    getRoot,
+    onMutations,
+    onRootAttached,
+    onBootstrapReady,
+    attemptAttach,
+    maxAttempts = 20,
+    retryMs = 500
+  }) {
+    let attachObserver = null;
+    let attachObserverTarget = null;
+    let bootstrapObserver = null;
+    function disconnectAttachObserver() {
+      attachObserver?.disconnect();
+      attachObserver = null;
+      attachObserverTarget = null;
+      bootstrapObserver?.disconnect();
+      bootstrapObserver = null;
+    }
+    function ensureAttachObserver() {
+      if (!window2.MutationObserver) return;
+      const root = getRoot();
+      if (!root) return;
+      bootstrapObserver?.disconnect();
+      bootstrapObserver = null;
+      if (attachObserverTarget === root) return;
+      attachObserver?.disconnect();
+      attachObserverTarget = root;
+      attachObserver = new window2.MutationObserver(onMutations);
+      attachObserver.observe(root, { childList: true, subtree: true });
+      onRootAttached?.();
+    }
+    function setupAttachObserver() {
+      if (!window2.MutationObserver) return;
+      ensureAttachObserver();
+      if (attachObserverTarget || bootstrapObserver) return;
+      const bootstrapRoot = document2.body || document2.documentElement;
+      if (!bootstrapRoot) return;
+      bootstrapObserver = new window2.MutationObserver(() => {
+        if (!getRoot()) return;
+        ensureAttachObserver();
+        onBootstrapReady?.();
+      });
+      bootstrapObserver.observe(bootstrapRoot, { childList: true, subtree: true });
+    }
+    function setupInitialAttempts() {
+      const attempt = (count) => {
+        if (attemptAttach() || count >= maxAttempts) return;
+        window2.setTimeout(() => attempt(count + 1), retryMs);
+      };
+      attempt(0);
+    }
     return {
-      readPressAwareValue,
-      dispose() {
-        slider.removeEventListener("pointerdown", start);
-        slider.removeEventListener("pointermove", move);
-        slider.removeEventListener("click", snapDirectClickIfNeeded);
-        window2.removeEventListener("pointerup", finish, true);
-        window2.removeEventListener("pointercancel", finish, true);
-        window2.removeEventListener("blur", finish);
-      }
+      disconnectAttachObserver,
+      ensureAttachObserver,
+      setupAttachObserver,
+      setupInitialAttempts
     };
   }
 
@@ -4395,29 +5189,21 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       storage = localStorage;
     } catch {
     }
-    const OVERLAY_ID = "tm-volume-slider-overlay";
-    const SLIDER_ID = "tm-volume-slider-range";
-    const VALUE_LABEL_ID = "tm-volume-slider-value";
-    const OPTIONS_STYLE_ID = "tm-volume-options-style";
-    const OPTIONS_BUTTON_ID = "tm-volume-options-button";
-    const OPTIONS_POPUP_ID = "tm-volume-options-popup";
+    const {
+      overlayId: OVERLAY_ID,
+      sliderId: SLIDER_ID,
+      valueLabelId: VALUE_LABEL_ID,
+      optionsStyleId: OPTIONS_STYLE_ID,
+      optionsButtonId: OPTIONS_BUTTON_ID,
+      optionsPopupId: OPTIONS_POPUP_ID
+    } = SHARED_IDS;
     const OPTIONS_CLOSE_HIDE_CONTROLS_CLASS = "tm-volume-options-close-hide-controls";
-    const STORAGE_KEY = "tm-yt-volume";
-    const MUTE_STORAGE_KEY = "tm-yt-muted";
-    const VOLUME_MODE_KEY = "tm-yt-volume-slider-mode";
-    const SLIDER_LOCATION_KEY = "tm-yt-volume-slider-location";
-    const VOLUME_STEP_KEY = "tm-yt-volume-slider-step";
-    const LEGACY_SNAP_TO_5_KEY = "tm-yt-volume-slider-snap-to-5";
-    const ALWAYS_EXPANDED_KEY = "tm-yt-volume-slider-always-expanded";
-    const OVERLAY_OPACITY_IDLE_KEY = "tm-yt-volume-slider-opacity-idle";
-    const OVERLAY_OPACITY_ACTIVE_KEY = "tm-yt-volume-slider-opacity-active";
-    const OVERLAY_SIZE_KEY = "tm-yt-volume-slider-size";
-    const SLIDER_THICKNESS_KEY = "tm-yt-volume-slider-thickness";
-    const VOLUME_APPEARANCE_KEY = "tm-yt-volume-slider-appearance";
-    const DEFAULT_OVERLAY_OPACITY_IDLE = 45;
-    const DEFAULT_OVERLAY_OPACITY_ACTIVE = 95;
-    const DEFAULT_OVERLAY_SIZE = 100;
-    const DEFAULT_SLIDER_THICKNESS = 75;
+    const {
+      volumeKey: STORAGE_KEY,
+      muteKey: MUTE_STORAGE_KEY,
+      keys: SETTINGS_KEYS,
+      legacyCleanupKeys: LEGACY_CLEANUP_KEYS
+    } = createPlatformStorageConfig("yt");
     const STORAGE_WRITE_DEBOUNCE_MS = 150;
     const VOLUME_CHANGE_EXPANDED_HOLD_MS = 1200;
     const KEYBOARD_VOLUME_STEP = 5;
@@ -4434,48 +5220,27 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     const VOLUME_ACCENT_MID = "#cc5555";
     const VOLUME_ARC_TRACK = "rgba(255, 255, 255, 0.38)";
     const VOLUME_PANEL_DROP_SHADOW = "drop-shadow(0 2px 5px rgba(0, 0, 0, 0.06))";
-    const USER_SETTINGS = {
-      // Volume slider mode: 'saved', 'off', 'on', or 'replace-native'. Default: 'saved'
-      volumeSliderMode: "saved",
-      // Slider location: 'saved', 'controls', or 'video'. Default: 'saved'
-      sliderLocation: "saved",
-      // Volume adjustment step: 'saved', 1, 2, 5, or 10. Default: 'saved'
-      volumeStep: "saved",
-      // Keep the volume pill expanded: 'saved', true, or false. Default: 'saved'
-      alwaysExpanded: "saved",
-      // On-video slider opacity when unfocused: 'saved' or 0-100 as a percentage. Default: 45
-      overlayOpacityUnfocused: "saved",
-      // On-video slider opacity when focused/hovered: 'saved' or 0-100 as a percentage. Default: 95
-      overlayOpacityFocused: "saved",
-      // On-video slider size: 'saved' or 100-200 as a percentage. Default: 100
-      overlaySize: "saved",
-      // Bar thickness: 'saved' or 25-125 as a percentage of the 2.5 bar. Default: 75
-      sliderThickness: "saved",
-      // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
-      volumeAppearance: "saved",
-      // Loudness normalization: 'saved', true, or false. Default: off
-      normalizeVolume: "saved"
-    };
+    const USER_SETTINGS = createDefaultUserSettings();
     let cachedYtPlayer = null;
     const nativeVolumeOwners = /* @__PURE__ */ new WeakSet();
     const nativeMuteOwners = /* @__PURE__ */ new WeakSet();
     let navReattachTimer = 0;
     let navDebounceTimer = 0;
-    let attachObserver = null;
-    let attachObserverTarget = null;
-    let attachBootstrapObserver = null;
     let playerControlsObserver = null;
     let playerControlsObserverTarget = null;
+    let activeOverlayLayoutHandler = null;
     let requestedVolumeIntent = null;
     const overlayLifecycle = createOverlayLifecycle();
     const { getVideoElement, resetVideoElement, ensurePlayerPositioning } = createVideoLocator(document, window);
-    const { isNormalizationEnabled, setNormalizationEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
+    const settings = createVolumeSettings({
       document,
+      window,
       storage,
       userSettings: USER_SETTINGS,
       overlayId: OVERLAY_ID,
-      keys: { normalization: "tm-yt-volume-slider-normalization", mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
-      defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
+      keys: SETTINGS_KEYS,
+      legacyCleanupKeys: LEGACY_CLEANUP_KEYS,
+      defaults: SHARED_DEFAULTS,
       onPlacementChanged: () => {
         attachSliderIfPossible();
         applyNativeVolumeVisibility();
@@ -4490,6 +5255,10 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         updateOptionsButtonState();
         syncNormalization();
       },
+      onExternalChange: () => {
+        refreshOptionsPopupState();
+        updateOptionsButtonState();
+      },
       clearExpandedHold: (overlay) => clearExpandedHold(overlay),
       setOverlayExpanded: (overlay, expanded, force, options) => setOverlayExpanded(overlay, expanded, force, options),
       collapseOverlayIfIdle: (overlay) => collapseOverlayIfIdle(overlay),
@@ -4498,6 +5267,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         return document.getElementById(OVERLAY_ID);
       }
     });
+    const {
+      isNormalizationEnabled,
+      getVolumeSliderMode,
+      isSliderOnVideo,
+      updateOverlayAppearance,
+      getVolumeStep,
+      isAlwaysExpandedEnabled,
+      updateSliderThickness,
+      isOverlayInteractionFocused,
+      updateOverlayOpacity,
+      isOverlayEnabled,
+      isNativeVolumeReplacementEnabled
+    } = settings;
     const normalizer = createVolumeNormalizer({
       window,
       getVolume: getRawVolume,
@@ -4516,7 +5298,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       syncNormalizationIcon();
     }
     function syncNormalizationIcon() {
-      updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus());
+      updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus(), normalizer.getDetails());
     }
     const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume } = createVolumePersistence({
       window,
@@ -4525,6 +5307,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       debounceMs: STORAGE_WRITE_DEBOUNCE_MS,
       getVolumeStep
     });
+    const { readSavedMute, saveMute } = createMutePersistence({ storage, storageKey: MUTE_STORAGE_KEY });
     function shouldHideNativeVolume() {
       return isYouTubeSupportedPage() && isOverlayEnabled() && isNativeVolumeReplacementEnabled();
     }
@@ -4622,15 +5405,13 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       setOverlayExpanded(overlay, expanded, true);
       updateOverlayOpacity(overlay);
     }
-    function createStylesIfNeeded() {
-      installVolumeSliderStyles({
-        document,
-        platform: "youtube",
-        overlayId: OVERLAY_ID,
-        valueLabelId: VALUE_LABEL_ID,
-        panelDropShadow: VOLUME_PANEL_DROP_SHADOW
-      });
-    }
+    const createStylesIfNeeded = createSliderStylesInstaller({
+      document,
+      platform: "youtube",
+      overlayId: OVERLAY_ID,
+      valueLabelId: VALUE_LABEL_ID,
+      panelDropShadow: VOLUME_PANEL_DROP_SHADOW
+    });
     const { updateSliderBar, updateVolumeIndicator, setOverlayExpanded, shouldKeepOverlayExpanded, clearExpandedHold, collapseOverlayIfIdle, markVolumeChangedWhileExpanded, makeVolumeIndicatorSvg, populateSliderTicks } = createOverlayUi({
       document,
       window,
@@ -4727,22 +5508,13 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       if (value !== null) {
         setVolume(video, value);
       }
-      try {
-        const savedMute = localStorage.getItem(MUTE_STORAGE_KEY);
-        if (savedMute === "true") {
-          setMuted(video, true);
-        } else if (savedMute === "false") {
-          setMuted(video, false);
-        } else if (wasMuted && !isMuted(video)) {
-          setMuted(video, true);
-        }
-      } catch (e) {
-      }
-    }
-    function saveMute(muted) {
-      try {
-        localStorage.setItem(MUTE_STORAGE_KEY, muted ? "true" : "false");
-      } catch (e) {
+      const savedMute = readSavedMute();
+      if (savedMute === true) {
+        setMuted(video, true);
+      } else if (savedMute === false) {
+        setMuted(video, false);
+      } else if (wasMuted && !isMuted(video)) {
+        setMuted(video, true);
       }
     }
     function setSliderFromPlayer(slider, label, video) {
@@ -4755,165 +5527,45 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       updateSliderBar(slider);
       updateVolumeIndicator(document.getElementById(OVERLAY_ID), displayValue, muted);
     }
-    function ensureOptionsStyles() {
-      installOptionsStyles({
-        document,
-        platform: "youtube",
-        styleId: OPTIONS_STYLE_ID,
-        optionsButtonId: OPTIONS_BUTTON_ID,
-        optionsPopupId: OPTIONS_POPUP_ID,
-        accentDark: VOLUME_ACCENT_DARK,
-        closeHideControlsClass: OPTIONS_CLOSE_HIDE_CONTROLS_CLASS
-      });
-    }
     function closeYouTubeSettingsPopupIfOpen() {
       const isOpen = Array.from(document.querySelectorAll(".ytp-settings-menu")).some((popup) => popup.style.display !== "none" && popup.offsetParent !== null);
       if (isOpen) {
         document.querySelector(".ytp-settings-button")?.click();
       }
     }
-    function updateOptionsButtonState(btn = document.getElementById(OPTIONS_BUTTON_ID)) {
-      if (!btn) return;
-      const mode = getVolumeSliderMode();
-      const label = "Volume Slider Options";
-      if (btn.dataset.tmVolumeMode !== mode) {
-        btn.dataset.tmVolumeMode = mode;
-      }
-      if (btn.getAttribute("aria-label") !== label) {
-        btn.setAttribute("aria-label", label);
-      }
-      if (btn.dataset.tmTooltip !== label) {
-        btn.dataset.tmTooltip = label;
-      }
-      if (btn.hasAttribute("title")) {
-        btn.removeAttribute("title");
-      }
-    }
     function getRightControlsHost(player) {
       if (!player) return null;
       return player.querySelector(".ytp-right-controls-left") || player.querySelector(".ytp-right-controls");
     }
-    function isOptionsButtonInPreferredSlot() {
-      const player = getPlayerContainer();
-      const host = getRightControlsHost(player);
-      const settingsBtn = host?.querySelector?.(".ytp-settings-button");
-      const btn = document.getElementById(OPTIONS_BUTTON_ID);
-      return !!(host && settingsBtn && btn && btn.parentElement === host && btn.nextElementSibling === settingsBtn);
-    }
-    function injectVolumeOptionsButton() {
-      ensureOptionsStyles();
-      const player = getPlayerContainer();
-      const host = getRightControlsHost(player);
-      const settingsBtn = host?.querySelector?.(".ytp-settings-button");
-      if (!host || !settingsBtn) return;
-      let btn = document.getElementById(OPTIONS_BUTTON_ID);
-      if (btn && btn.parentElement === host && btn.nextElementSibling === settingsBtn) {
-        updateOptionsButtonState();
-        return;
-      }
-      btn?.remove();
-      btn = document.createElement("button");
-      btn.id = OPTIONS_BUTTON_ID;
-      btn.type = "button";
-      btn.className = "ytp-button";
-      btn.dataset.priority = "6";
-      btn.setAttribute("aria-haspopup", "true");
-      btn.setAttribute("aria-expanded", "false");
-      btn.appendChild(createOptionsButtonIconSvg(document));
-      updateOptionsButtonState(btn);
-      btn.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        toggleVolumeOptionsPopup();
-      });
-      host.insertBefore(btn, settingsBtn);
-      ensurePlayerControlsObserver();
-    }
-    function removeVolumeOptionsButton() {
-      document.getElementById(OPTIONS_BUTTON_ID)?.remove();
-      closeVolumeOptionsPopup();
-    }
-    let optionsPopupOutsideHandler = null;
-    let optionsPopupKeyboardCleanup = null;
-    let optionsPopupRepositionHandler = null;
-    let optionsCloseHideControlsHandler = null;
-    let optionsPopupOpener = null;
-    function getOptionsPopup() {
-      return document.getElementById(OPTIONS_POPUP_ID);
-    }
-    function isOptionsPopupOpen() {
-      const popup = getOptionsPopup();
-      return !!popup && !popup.hasAttribute("hidden");
-    }
-    const { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview } = createOptionsUi({
+    const {
+      ensureOptionsStyles,
+      updateOptionsButtonState,
+      isOptionsButtonInPreferredSlot,
+      injectVolumeOptionsButton,
+      removeVolumeOptionsButton
+    } = createOptionsButtonController({
       document,
+      platform: "youtube",
+      styleId: OPTIONS_STYLE_ID,
+      optionsButtonId: OPTIONS_BUTTON_ID,
       optionsPopupId: OPTIONS_POPUP_ID,
-      refreshOptionsPopupState,
+      accentDark: VOLUME_ACCENT_DARK,
+      closeHideControlsClass: OPTIONS_CLOSE_HIDE_CONTROLS_CLASS,
       getVolumeSliderMode,
-      setVolumeSliderMode,
-      getVolumeAppearance,
-      setVolumeAppearance,
-      isNormalizationEnabled,
-      setNormalizationEnabled,
-      getNormalizationStatus: () => normalizer.getStatus(),
-      getNormalizationDetails: () => normalizer.getDetails(),
-      getVolumeStep,
-      setVolumeStep,
-      isAlwaysExpandedEnabled,
-      setAlwaysExpandedEnabled,
-      isSliderOnVideo,
-      setSliderLocation,
-      getSavedOverlayOpacityPercent,
-      setSavedOverlayOpacityPercent,
-      resetSavedOverlayOpacityPercent,
-      getSavedOverlaySizePercent,
-      setSavedOverlaySizePercent,
-      resetSavedOverlaySizePercent,
-      getSavedSliderThicknessPercent,
-      setSavedSliderThicknessPercent,
-      resetSavedSliderThicknessPercent,
-      beginThicknessSliderPreview,
-      endThicknessSliderPreview,
-      beginOpacitySliderPreview,
-      endOpacitySliderPreview
+      getSlot: () => {
+        const host = getRightControlsHost(getPlayerContainer());
+        const anchor = host?.querySelector?.(".ytp-settings-button");
+        return host && anchor ? { host, anchor } : null;
+      },
+      configureButton: (btn) => {
+        btn.className = "ytp-button";
+        btn.dataset.priority = "6";
+      },
+      onTogglePopup: () => toggleVolumeOptionsPopup(),
+      onClosePopup: () => closeVolumeOptionsPopup(),
+      onInjected: () => ensurePlayerControlsObserver()
     });
-    function refreshOptionsPopupState() {
-      syncOptionsPopupState(getOptionsPopup());
-    }
-    function ensureOptionsPopup() {
-      const player = getPlayerContainer();
-      if (!player) return null;
-      let popup = getOptionsPopup();
-      if (!popup || !popup.isConnected) {
-        closeVolumeOptionsPopup();
-        popup?.remove();
-        popup = buildOptionsPopup();
-        ensurePlayerPositioning(player);
-        player.appendChild(popup);
-      }
-      return popup;
-    }
-    function positionOptionsPopup(popup, resetScroll = false) {
-      const btn = document.getElementById(OPTIONS_BUTTON_ID);
-      const player = getPlayerContainer();
-      if (!btn || !player || !popup) return;
-      const playerRect = player.getBoundingClientRect();
-      const btnRect = btn.getBoundingClientRect();
-      const barRect = Array.from(player.querySelectorAll(".ytp-progress-bar-padding")).map((bar) => (bar.closest(".ytp-progress-bar") || bar.parentElement)?.getBoundingClientRect()).find((rect) => rect && rect.width > 0 && rect.height > 0);
-      const bottomPx = barRect ? playerRect.bottom - barRect.top + 8 : playerRect.bottom - btnRect.top + 8;
-      popup.style.right = `${Math.max(8, playerRect.right - btnRect.right)}px`;
-      popup.style.bottom = `${Math.max(8, bottomPx)}px`;
-      popup.style.left = "auto";
-      popup.style.top = "auto";
-      const margin = 8;
-      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-      const playerHeight = playerRect.height - Math.max(margin, bottomPx) - margin;
-      popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(playerHeight, viewportHeight - margin * 2)))}px`;
-      const body = popup.querySelector(".tm-volume-options-body");
-      if (!body) return;
-      if (resetScroll) body.scrollTop = 0;
-      else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
-    }
+    let optionsCloseHideControlsHandler = null;
     function keepYouTubeControlsVisible() {
       const player = getPlayerContainer();
       if (!player) return;
@@ -4964,83 +5616,56 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         '.ytp-chrome-bottom, .ytp-chrome-top, button, a, input, select, textarea, [role="button"], [role="slider"], [role="menuitem"]'
       );
     }
-    function startOptionsControlsHold() {
-      keepYouTubeControlsVisible();
-      ensurePlayerControlsObserver();
-    }
-    function stopOptionsControlsHold() {
-      releaseYouTubeControlsVisibility();
-    }
-    function openVolumeOptionsPopup() {
-      ensureOptionsStyles();
-      const popup = ensureOptionsPopup();
-      if (!popup) return;
-      closeYouTubeSettingsPopupIfOpen();
-      optionsPopupOpener = document.activeElement;
-      refreshOptionsPopupState();
-      popup.removeAttribute("hidden");
-      positionOptionsPopup(popup, true);
-      getPlayerContainer()?.classList?.add("tm-volume-options-open");
-      startOptionsControlsHold();
-      document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute("aria-expanded", "true");
-      popup.focus({ preventScroll: true });
-      if (!optionsPopupOutsideHandler) {
-        optionsPopupOutsideHandler = (event) => {
-          const btn = document.getElementById(OPTIONS_BUTTON_ID);
-          if (popup.contains(event.target) || btn?.contains(event.target)) return;
-          if (event.target?.closest?.(".ytp-settings-button")) {
-            window.setTimeout(() => closeVolumeOptionsPopup(), 0);
-            return;
-          }
-          const clickedOutsidePlayer = !getPlayerContainer()?.contains?.(event.target);
-          const clickedVideoSurface = isYouTubeVideoSurfaceClick(event);
-          closeVolumeOptionsPopup();
-          if (clickedOutsidePlayer) hideControlsUntilPlayerPointerReturn();
-          if (clickedVideoSurface) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        };
-        document.addEventListener("click", optionsPopupOutsideHandler, true);
+    const {
+      getOptionsPopup,
+      isOptionsPopupOpen,
+      refreshOptionsPopupState,
+      syncNormalizationStatus,
+      stopOptionsPreview,
+      closeVolumeOptionsPopup,
+      toggleVolumeOptionsPopup
+    } = createOptionsPopupController({
+      document,
+      window,
+      optionsButtonId: OPTIONS_BUTTON_ID,
+      optionsPopupId: OPTIONS_POPUP_ID,
+      ensureOptionsStyles,
+      ensurePlayerPositioning,
+      getHost: () => getPlayerContainer(),
+      getAnchorBottomPx: (playerRect, btnRect, player) => {
+        const barRect = Array.from(player.querySelectorAll(".ytp-progress-bar-padding")).map((bar) => (bar.closest(".ytp-progress-bar") || bar.parentElement)?.getBoundingClientRect()).find((rect) => rect && rect.width > 0 && rect.height > 0);
+        return barRect ? playerRect.bottom - barRect.top + 8 : playerRect.bottom - btnRect.top + 8;
+      },
+      beforeOpen: () => closeYouTubeSettingsPopupIfOpen(),
+      onOpen: () => {
+        getPlayerContainer()?.classList?.add("tm-volume-options-open");
+        keepYouTubeControlsVisible();
+        ensurePlayerControlsObserver();
+      },
+      onClose: () => {
+        getPlayerContainer()?.classList?.remove("tm-volume-options-open");
+        releaseYouTubeControlsVisibility();
+      },
+      onOutsideClick: (event, closePopup) => {
+        if (event.target?.closest?.(".ytp-settings-button")) {
+          window.setTimeout(() => closePopup(), 0);
+          return;
+        }
+        const clickedOutsidePlayer = !getPlayerContainer()?.contains?.(event.target);
+        const clickedVideoSurface = isYouTubeVideoSurfaceClick(event);
+        closePopup();
+        if (clickedOutsidePlayer) hideControlsUntilPlayerPointerReturn();
+        if (clickedVideoSurface) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      optionsUiConfig: {
+        ...settings,
+        getNormalizationStatus: () => normalizer.getStatus(),
+        getNormalizationDetails: () => normalizer.getDetails()
       }
-      if (!optionsPopupKeyboardCleanup) {
-        optionsPopupKeyboardCleanup = bindOptionsPopupKeyboard({ document, popup, closePopup: closeVolumeOptionsPopup });
-      }
-      if (!optionsPopupRepositionHandler) {
-        optionsPopupRepositionHandler = () => positionOptionsPopup(popup);
-        window.addEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.addEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.addEventListener("scroll", optionsPopupRepositionHandler, true);
-      }
-    }
-    function closeVolumeOptionsPopup(restoreFocus = false) {
-      stopOptionsPreview();
-      const popup = getOptionsPopup();
-      if (popup) {
-        if (popup.contains(document.activeElement)) document.activeElement.blur();
-        popup.setAttribute("hidden", "");
-      }
-      getPlayerContainer()?.classList?.remove("tm-volume-options-open");
-      stopOptionsControlsHold();
-      document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute("aria-expanded", "false");
-      if (optionsPopupOutsideHandler) {
-        document.removeEventListener("click", optionsPopupOutsideHandler, true);
-        optionsPopupOutsideHandler = null;
-      }
-      optionsPopupKeyboardCleanup?.();
-      optionsPopupKeyboardCleanup = null;
-      if (optionsPopupRepositionHandler) {
-        window.removeEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.removeEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.removeEventListener("scroll", optionsPopupRepositionHandler, true);
-        optionsPopupRepositionHandler = null;
-      }
-      if (restoreFocus) {
-        const fallback = document.getElementById(OPTIONS_BUTTON_ID);
-        (optionsPopupOpener?.isConnected ? optionsPopupOpener : fallback)?.focus();
-      }
-      optionsPopupOpener = null;
-    }
+    });
     function disconnectPlayerControlsObserver() {
       playerControlsObserver?.disconnect();
       playerControlsObserver = null;
@@ -5055,6 +5680,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         clearExpandedHold(overlay);
         setOverlayExpanded(overlay, false);
       }
+      activeOverlayLayoutHandler?.();
     }
     function ensurePlayerControlsObserver() {
       const player = getPlayerContainer();
@@ -5065,13 +5691,6 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       playerControlsObserver = new MutationObserver(onPlayerControlsMutation);
       playerControlsObserver.observe(player, { attributes: true, attributeFilter: ["class"] });
     }
-    function toggleVolumeOptionsPopup() {
-      if (isOptionsPopupOpen()) {
-        closeVolumeOptionsPopup();
-      } else {
-        openVolumeOptionsPopup();
-      }
-    }
     function createOverlay(video, player, controlsHost) {
       const existing = document.getElementById(OVERLAY_ID);
       if (existing) {
@@ -5080,69 +5699,10 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       createStylesIfNeeded();
       const overlay = createVolumeOverlay({ document, overlayId: OVERLAY_ID });
       const cleanupRegistry = createCleanupRegistry();
-      const keyboardFeedback = createVolumeFeedback({ window, player });
+      const keyboardFeedback = createVolumeFeedback({ window, player, platform: "youtube" });
       cleanupRegistry.add(() => keyboardFeedback.dispose());
-      let hasPointerIntent = false;
-      const markPointerIntent = () => {
-        hasPointerIntent = true;
-        window.removeEventListener("pointermove", markPointerIntent, true);
-      };
-      cleanupRegistry.listen(window, "pointermove", markPointerIntent, true);
-      overlay.addEventListener("mouseenter", () => {
-        if (!hasPointerIntent) return;
-        overlay.dataset.tmHovering = "true";
-        setOverlayExpanded(overlay, true);
-        updateOverlayOpacity(overlay);
-      });
-      overlay.addEventListener("mouseleave", () => {
-        overlay.dataset.tmHovering = "false";
-        updateOverlayOpacity(overlay);
-        collapseOverlayIfIdle(overlay);
-      });
-      overlay.addEventListener("focusin", () => {
-        setOverlayExpanded(overlay, true);
-        updateOverlayOpacity(overlay);
-      });
-      overlay.addEventListener("focusout", () => {
-        updateOverlayOpacity(overlay);
-        collapseOverlayIfIdle(overlay);
-      });
-      const collapseHeldSliderOnVideoClick = (event) => {
-        if (overlay.dataset.tmKeepExpanded !== "true" || !isYouTubeVideoSurfaceClick(event)) return;
-        clearExpandedHold(overlay);
-        setOverlayExpanded(overlay, false);
-      };
-      cleanupRegistry.listen(document, "click", collapseHeldSliderOnVideoClick, true);
-      const { iconCell, label, tickOverlay, slider } = createVolumeControlElements({
-        document,
-        overlay,
-        sliderId: SLIDER_ID,
-        valueLabelId: VALUE_LABEL_ID,
-        makeVolumeIndicatorSvg,
-        populateSliderTicks,
-        getVolumeStep
-      });
-      cleanupRegistry.add(() => tickOverlay._tmSliderTicksCleanup?.());
-      iconCell.addEventListener("mousedown", (event) => {
-        event.preventDefault();
-      });
-      iconCell.addEventListener("click", (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        toggleMute(video);
-        saveMute(isMuted(video));
-        setSliderFromPlayer(slider, label, video);
-        markVolumeChangedWhileExpanded(overlay);
-      });
-      const syncInitialSliderState = (value, muted = false) => {
-        syncVolumeControl({ slider, label, overlay, value, muted, updateSliderBar, updateVolumeIndicator });
-      };
-      const initVol = getSavedVolume();
-      if (initVol !== null) {
-        syncInitialSliderState(initVol, isMuted(video));
-      } else {
-        syncInitialSliderState(getVolume(video), isMuted(video));
-      }
+      let slider;
+      let label;
       const applySliderValue = (value, { markInteraction = true } = {}) => {
         requestedVolumeIntent = { value, until: Date.now() + USER_VOLUME_INTENT_GRACE_MS, overlay };
         setVolume(video, value);
@@ -5153,55 +5713,67 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         scheduleSaveVolume(value);
         if (markInteraction) markVolumeChangedWhileExpanded(overlay);
       };
-      cleanupRegistry.add(bindWheelVolumeStep({
-        target: iconCell,
-        slider,
-        getVolumeStep,
-        applyValue: applySliderValue
-      }));
-      const rangePointer = bindRangePointerInteraction({
+      ({ label, slider } = bindSharedOverlayControls({
+        document,
         window,
-        slider,
         overlay,
+        cleanupRegistry,
+        sliderId: SLIDER_ID,
+        valueLabelId: VALUE_LABEL_ID,
+        makeVolumeIndicatorSvg,
+        populateSliderTicks,
         getVolumeStep,
-        readSteppedValue: readSteppedSliderValue,
-        snapValue: (value) => snapToStep(value, getVolumeStep()),
-        applyValue: applySliderValue,
-        setExpanded: () => setOverlayExpanded(overlay, true),
-        updateOpacity: () => updateOverlayOpacity(overlay),
-        collapseIfIdle: () => collapseOverlayIfIdle(overlay)
-      });
-      cleanupRegistry.add(() => rangePointer.dispose());
-      slider.addEventListener("input", () => {
-        applySliderValue(rangePointer.readPressAwareValue());
-      });
-      slider.addEventListener("change", () => {
-        applySliderValue(readSteppedSliderValue(slider));
-        cancelScheduledSaveVolume();
-        saveVolume(Number(slider.value) || 0);
-      });
-      const applyKeyboardVolumeStep = (event, { markInteraction = true } = {}) => {
-        const direction = event.key === "ArrowUp" ? 1 : event.key === "ArrowDown" ? -1 : 0;
+        readSteppedSliderValue,
+        setOverlayExpanded,
+        updateOverlayOpacity,
+        collapseOverlayIfIdle,
+        clearExpandedHold,
+        isVideoSurfaceClick: isYouTubeVideoSurfaceClick,
+        onMuteClick: () => {
+          toggleMute(video);
+          saveMute(isMuted(video));
+          setSliderFromPlayer(slider, label, video);
+          markVolumeChangedWhileExpanded(overlay);
+        },
+        applySliderValue,
+        cancelScheduledSaveVolume,
+        saveVolume
+      }));
+      const syncInitialSliderState = (value, muted = false) => {
+        syncVolumeControl({ slider, label, overlay, value, muted, updateSliderBar, updateVolumeIndicator });
+      };
+      const initVol = getSavedVolume();
+      if (initVol !== null) {
+        syncInitialSliderState(initVol, isMuted(video));
+      } else {
+        syncInitialSliderState(getVolume(video), isMuted(video));
+      }
+      const applyKeyboardVolumeStep = (event, { markInteraction = true, useConfiguredStep = false } = {}) => {
+        const direction = event.key === "ArrowUp" || useConfiguredStep && event.key === "ArrowRight" ? 1 : event.key === "ArrowDown" || useConfiguredStep && event.key === "ArrowLeft" ? -1 : 0;
         if (!direction) return;
         event.preventDefault();
         event.stopPropagation();
         if (requestedVolumeIntent?.overlay === overlay) requestedVolumeIntent = null;
         const currentValue = Number(slider.value) || 0;
-        const nextValue = clampVolume(currentValue + direction * KEYBOARD_VOLUME_STEP);
+        const nextValue = useConfiguredStep ? stepVolume(currentValue, direction, getVolumeStep()) : clampVolume(currentValue + direction * KEYBOARD_VOLUME_STEP);
         if (nextValue === currentValue) return;
         slider.value = String(nextValue);
         applySliderValue(nextValue, { markInteraction });
       };
-      slider.addEventListener("keydown", applyKeyboardVolumeStep);
+      slider.addEventListener("keydown", (event) => {
+        const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+        applyKeyboardVolumeStep(event, { useConfiguredStep: horizontal });
+      });
       const applyPlayerKeyboardVolumeInput = (event) => {
-        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         const muteKey = event.key.toLowerCase() === "m";
         if (!muteKey && event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
         if (isOptionsPopupOpen()) return;
-        if (event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+        if (isEditableTarget(event.target)) return;
         if (muteKey) {
           event.preventDefault();
-          event.stopPropagation();
+          event.stopImmediatePropagation();
+          if (event.repeat) return;
           toggleMute(video);
           saveMute(isMuted(video));
           setSliderFromPlayer(slider, label, video);
@@ -5213,8 +5785,8 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         applyKeyboardVolumeStep(event, { markInteraction: false });
         keyboardFeedback.show(Number(slider.value), isMuted(video));
       };
-      document.addEventListener("keydown", applyPlayerKeyboardVolumeInput, true);
-      cleanupRegistry.add(() => document.removeEventListener("keydown", applyPlayerKeyboardVolumeInput, true));
+      window.addEventListener("keydown", applyPlayerKeyboardVolumeInput, true);
+      cleanupRegistry.add(() => window.removeEventListener("keydown", applyPlayerKeyboardVolumeInput, true));
       const onVideoVolumeChange = () => {
         if (!document.getElementById(OVERLAY_ID)) return;
         const muted = isMuted(video);
@@ -5242,21 +5814,36 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       placeOverlay(overlay, player, controlsHost);
       if (initVol === null) setSliderFromPlayer(slider, label, video);
       else syncInitialSliderState(initVol, isMuted(video));
-      setOverlayExpanded(overlay, false, true);
       updateSliderThickness(overlay);
-      updateVideoOverlayPosition(overlay, player);
       const onLayoutChange = () => {
         if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
-        placeOverlay(overlay, player, controlsHost);
+        if (isSliderOnVideo()) {
+          updateVideoOverlayPosition(overlay, player);
+        } else if (controlsHost && overlay.parentElement !== controlsHost) {
+          placeOverlay(overlay, player, controlsHost);
+        }
       };
-      window.addEventListener("resize", onLayoutChange);
-      const controlsObserver = new MutationObserver(onLayoutChange);
-      controlsObserver.observe(player, { attributes: true, attributeFilter: ["class"] });
+      let resizeFrame = 0;
+      const onWindowResize = () => {
+        if (resizeFrame) return;
+        resizeFrame = window.requestAnimationFrame(() => {
+          resizeFrame = 0;
+          if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
+          placeOverlay(overlay, player, controlsHost);
+        });
+      };
+      window.addEventListener("resize", onWindowResize, { passive: true });
+      activeOverlayLayoutHandler = onLayoutChange;
+      ensurePlayerControlsObserver();
       const cleanup = () => {
+        if (resizeFrame) {
+          window.cancelAnimationFrame(resizeFrame);
+          resizeFrame = 0;
+        }
         if (requestedVolumeIntent?.overlay === overlay) requestedVolumeIntent = null;
+        if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
         video.removeEventListener("volumechange", onVideoVolumeChange);
-        window.removeEventListener("resize", onLayoutChange);
-        controlsObserver.disconnect();
+        window.removeEventListener("resize", onWindowResize);
         cleanupRegistry.dispose();
         clearExpandedHold(overlay);
       };
@@ -5333,17 +5920,13 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       if (!isYouTubeSupportedPage()) return null;
       return document.getElementById("movie_player") || document.querySelector(".html5-video-player") || document.getElementById("primary");
     }
-    function mutationAddsVideo(mutations) {
-      return mutations.some((mutation) => [...mutation.addedNodes].some(
-        (node) => node.nodeName === "VIDEO" || !!node.querySelector?.("video")
-      ));
-    }
     let lastAttach = 0;
     const ATTACH_COOLDOWN_MS = 1e3;
     let attachQueued = false;
     let trailingAttachTimer = 0;
     function isYouTubeSupportedPage() {
-      return document.location.pathname === "/watch";
+      const pathname = document.location.pathname;
+      return pathname === "/watch" || pathname.startsWith("/live/");
     }
     function handleAttachObserverMutations(mutations) {
       if (!isYouTubeSupportedPage()) return;
@@ -5391,50 +5974,25 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         }
       });
     }
+    const attachObserverController = createAttachObserverController({
+      document,
+      window,
+      getRoot: getAttachObserverRoot,
+      onMutations: handleAttachObserverMutations,
+      onRootAttached: () => injectVolumeOptionsButton(),
+      onBootstrapReady: () => attachSliderIfPossible(),
+      attemptAttach: attachSliderIfPossible,
+      maxAttempts: INITIAL_ATTACH_MAX_ATTEMPTS,
+      retryMs: INITIAL_ATTACH_RETRY_MS
+    });
     function disconnectAttachObserver() {
       if (trailingAttachTimer) {
         window.clearTimeout(trailingAttachTimer);
         trailingAttachTimer = 0;
       }
-      attachObserver?.disconnect();
-      attachObserver = null;
-      attachObserverTarget = null;
-      attachBootstrapObserver?.disconnect();
-      attachBootstrapObserver = null;
+      attachObserverController.disconnectAttachObserver();
     }
-    function ensureAttachObserver() {
-      if (!window.MutationObserver) return;
-      const root = getAttachObserverRoot();
-      if (!root) return;
-      attachBootstrapObserver?.disconnect();
-      attachBootstrapObserver = null;
-      if (attachObserverTarget === root) return;
-      attachObserver?.disconnect();
-      attachObserverTarget = root;
-      attachObserver = new MutationObserver(handleAttachObserverMutations);
-      attachObserver.observe(root, { childList: true, subtree: true });
-      injectVolumeOptionsButton();
-    }
-    function setupAttachObserver() {
-      if (!window.MutationObserver) return;
-      ensureAttachObserver();
-      if (attachObserverTarget || attachBootstrapObserver) return;
-      const bootstrapRoot = document.body || document.documentElement;
-      if (!bootstrapRoot) return;
-      attachBootstrapObserver = new MutationObserver(() => {
-        if (!getAttachObserverRoot()) return;
-        ensureAttachObserver();
-        attachSliderIfPossible();
-      });
-      attachBootstrapObserver.observe(bootstrapRoot, { childList: true, subtree: true });
-    }
-    function setupInitialAttempts() {
-      const attemptAttach = (attempt) => {
-        if (attachSliderIfPossible() || attempt >= INITIAL_ATTACH_MAX_ATTEMPTS) return;
-        window.setTimeout(() => attemptAttach(attempt + 1), INITIAL_ATTACH_RETRY_MS);
-      };
-      attemptAttach(0);
-    }
+    const { ensureAttachObserver, setupAttachObserver, setupInitialAttempts } = attachObserverController;
     function setupYtNavigationHandler() {
       if (window.__tmYtVolumeNavBound) return;
       window.__tmYtVolumeNavBound = true;

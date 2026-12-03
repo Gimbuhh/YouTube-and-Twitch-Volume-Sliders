@@ -25,6 +25,9 @@ export function getOptionsPopupFocusable(popup) {
 export function bindOptionsPopupKeyboard({ document, popup, closePopup }) {
   const handler = (event) => {
     if (event.key === 'Escape') {
+      try {
+        if (popup.querySelector('select:open')) return;
+      } catch { /* ignore engines without :open selector support */ }
       event.preventDefault();
       event.stopPropagation();
       closePopup(true);

@@ -1476,3 +1476,97 @@ test('Twitch: video click after slider interaction keeps native controls open',a
   assert.equal(controls.getAttribute('aria-hidden'),'true');
   runtime.close();
 });
+
+test('YouTube: /live/ URLs mount the volume slider and options button', async t => {
+  const runtime = createRuntime('https://www.youtube.com/live/liveStreamId', { runScripts: 'outside-only' });
+  t.after(() => runtime.close());
+  youtubeFixture(runtime.document);
+  const source = await readFile(new URL('../../dist/youtube-volume-slider.user.js', import.meta.url), 'utf8');
+  runtime.window.eval(source);
+  await waitForTimers(runtime);
+  assert.ok(runtime.document.getElementById('tm-volume-slider-overlay'));
+  assert.ok(runtime.document.getElementById('tm-volume-options-button'));
+});
+
+test('YouTube: focused slider ArrowLeft/ArrowRight respect configured adjustment step above 1%', async t => {
+  const { runtime, fixture } = await loadPlatform(platforms[0], current => {
+    current.window.localStorage.setItem(platforms[0].volumeKey, '50');
+    current.window.localStorage.setItem(platforms[0].stepKey, '10');
+  });
+  t.after(() => runtime.close());
+  const slider = runtime.document.getElementById('tm-volume-slider-range');
+  const right = new runtime.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true });
+  slider.dispatchEvent(right);
+  assert.equal(right.defaultPrevented, true);
+  assert.equal(slider.value, '60');
+  assert.equal(fixture.state.volume, 60);
+  const left = new runtime.window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true });
+  slider.dispatchEvent(left);
+  assert.equal(left.defaultPrevented, true);
+  assert.equal(slider.value, '50');
+  assert.equal(fixture.state.volume, 50);
+});
+
+for (const config of platforms) test(`${config.name}: wheel scrolling works across the expanded slider track and repeats on M are ignored`, async t => {
+  const { runtime, fixture } = await loadPlatform(config, current => {
+    current.window.localStorage.setItem(config.volumeKey, '50');
+    current.window.localStorage.setItem(config.muteKey, 'false');
+    current.window.localStorage.setItem(config.stepKey, '5');
+  });
+  t.after(() => runtime.close());
+  const slider = runtime.document.getElementById('tm-volume-slider-range');
+  const wheelUp = new runtime.window.Event('wheel', { bubbles: true, cancelable: true });
+  Object.defineProperty(wheelUp, 'deltaY', { value: -100 });
+  slider.dispatchEvent(wheelUp);
+  assert.equal(wheelUp.defaultPrevented, true);
+  assert.equal(slider.value, '55');
+  assert.equal(fixture.state.volume, config.file === 'youtube' ? 55 : .55);
+
+  const initialMuted = fixture.state.muted;
+  let nativeRepeatHits = 0;
+  runtime.document.addEventListener('keydown', event => {
+    if (event.key.toLowerCase() === 'm' && event.repeat && !event.target?.closest?.('input')) {
+      nativeRepeatHits += 1;
+      fixture.state.muted = !fixture.state.muted;
+    }
+  });
+  const repeatedM = new runtime.window.KeyboardEvent('keydown', { key: 'm', repeat: true, bubbles: true, cancelable: true });
+  runtime.document.body.dispatchEvent(repeatedM);
+  assert.equal(repeatedM.defaultPrevented, true, `${config.name}: held M key repeat is cancelled before native site handlers`);
+  assert.equal(nativeRepeatHits, 0, `${config.name}: held M key repeat does not reach native site mute listener`);
+  assert.equal(fixture.state.muted, initialMuted, `${config.name}: held M key repeat does not strobe mute`);
+
+  const textInput = runtime.document.createElement('input');
+  runtime.document.body.appendChild(textInput);
+  const inputRepeatM = new runtime.window.KeyboardEvent('keydown', { key: 'm', repeat: true, bubbles: true, cancelable: true });
+  textInput.dispatchEvent(inputRepeatM);
+  assert.equal(inputRepeatM.defaultPrevented, false, `${config.name}: held M key repeat still works in text inputs`);
+});
+
+for (const config of platforms) test(`${config.name}: storage events sync settings across tabs and legacy keys are cleaned up`, async t => {
+  const legacyOverlayKey = config.file === 'youtube' ? 'tm-yt-overlay-enabled' : 'tm-twitch-overlay-enabled';
+  const legacyPlacementKey = config.modeKey.replace('-mode', '-replace-placement');
+  const { runtime } = await loadPlatform(config, current => {
+    current.window.localStorage.setItem(legacyOverlayKey, 'false');
+    current.window.localStorage.setItem(legacyPlacementKey, 'native');
+  });
+  t.after(() => runtime.close());
+  assert.equal(runtime.window.localStorage.getItem(legacyOverlayKey), null);
+  assert.equal(runtime.window.localStorage.getItem(legacyPlacementKey), null);
+
+  runtime.window.localStorage.setItem(config.appearanceKey, 'classic');
+  runtime.window.dispatchEvent(new runtime.window.StorageEvent('storage', {
+    key: config.appearanceKey,
+    newValue: 'classic',
+    storageArea: runtime.window.localStorage
+  }));
+  assert.equal(runtime.document.getElementById('tm-volume-slider-overlay').dataset.tmAppearance, 'classic');
+
+  runtime.window.localStorage.setItem(config.stepKey, '10');
+  runtime.window.dispatchEvent(new runtime.window.StorageEvent('storage', {
+    key: config.stepKey,
+    newValue: '10',
+    storageArea: runtime.window.localStorage
+  }));
+  assert.equal(runtime.document.getElementById('tm-volume-slider-range').dataset.tmVolumeStep, '10');
+});

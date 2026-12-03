@@ -19,7 +19,7 @@ export function createNormalizationIcon(document) {
   return icon;
 }
 
-export function updateNormalizationIcon(overlay, status) {
+export function updateNormalizationIcon(overlay, status, details = '') {
   if (!overlay) return;
   // Pausing, buffering, startup and mute are normal enabled states. Hide the
   // indicator for Off, blocked activation or a confirmed audio failure.
@@ -27,7 +27,16 @@ export function updateNormalizationIcon(overlay, status) {
     || status === 'Starting audio analysis' || status === 'Waiting for audio' || status === 'Waiting for accessible audio';
   const icon = overlay.querySelector('.tm-normalization-icon');
   const description = overlay.querySelector('.tm-normalization-description');
-  if (!icon || !description || icon.hidden === !visible) return;
+  if (!icon || !description) return;
+
+  const summaryLine = status.startsWith('Active') && details
+    ? details.split('\n').at(-1)
+    : '';
+  const tooltip = summaryLine ? `Auto-normalize: ${summaryLine}` : 'Auto-normalize volume is on';
+  if (icon.dataset.tmTooltip !== tooltip) {
+    icon.dataset.tmTooltip = tooltip;
+  }
+  if (icon.hidden === !visible) return;
 
   overlay.classList.toggle('tm-normalization-enabled', visible);
   icon.hidden = !visible;

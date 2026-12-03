@@ -51,8 +51,13 @@ try {
       };
       const muteWritesBefore=await page.evaluate(()=>window.__muteApiWrites);
       await player.press('m');await assertFeedback(true);
+      await page.evaluate(()=>{
+        for(let i=0;i<3;i++) document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'m',repeat:true,bubbles:true,cancelable:true}));
+      });
+      await page.waitForTimeout(30);
+      assert.equal(await page.locator('video').evaluate(video=>video.muted),true,'held M repeats do not toggle mute back off');
       await player.press('m');await assertFeedback(false);
-      assert.equal(await page.evaluate(()=>window.__nativeMuteKeys),youtube?0:2,'YouTube shortcuts cannot reach the native bezel handler');
+      assert.equal(await page.evaluate(()=>window.__nativeMuteKeys),youtube?0:2,'YouTube shortcuts and held M repeats cannot reach the native mute handler');
       if(youtube){
         assert.equal(await page.evaluate(()=>window.__muteApiWrites)-muteWritesBefore,2,'each M press toggles mute exactly once');
         assert.equal(await page.locator('#native-mute-feedback').isHidden(),true,'only custom keyboard feedback appears');

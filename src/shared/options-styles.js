@@ -14,8 +14,8 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
             }
             #{{optionsButtonId}} svg {
                 display: block;
-                height: 24px;
-                width: 24px;
+                height: {{optionsIconSize}};
+                width: {{optionsIconSize}};
             }
             #{{optionsButtonId}} .tm-options-handle {
                 transform: translateX(0);
@@ -31,17 +31,32 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 transform: translateX(-6px);
             }
             @media (prefers-reduced-motion: reduce) {
-                #{{optionsButtonId}} .tm-options-handle { transition: none; }
+                #{{optionsButtonId}} .tm-options-handle,
+                #{{optionsPopupId}} .tm-volume-options-normalization-collapse,
+                #{{optionsPopupId}} #tm-volume-options-normalization-details,
+                .tm-volume-options-checkbox,
+                .tm-volume-options-checkbox::after {
+                    animation: none;
+                    transition: none;
+                }
+                .tm-volume-options-row:active .tm-volume-options-checkbox::after {
+                    width: 14px;
+                }
+                .tm-volume-options-row[aria-checked="true"]:active .tm-volume-options-checkbox::after {
+                    transform: translateX(14px);
+                }
             }
             #{{optionsPopupId}} {
-                background: rgba(18, 18, 18, 0.97);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 8px;
-                box-shadow: 0 8px 32px rgba(0, 0, 0, 0.48);
+                background: rgba(20, 20, 22, 0.92);
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 10px;
+                box-shadow: 0 10px 34px rgba(0, 0, 0, 0.52);
                 color: #fff;
                 display: flex;
                 flex-direction: column;
-                font-family: Arial, sans-serif;
+                font-family: {{optionsFontFamily}};
                 font-size: 14px;
                 line-height: 1;
                 max-height: 70vh;
@@ -143,11 +158,41 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 outline: 2px solid {{accentDark}};
                 outline-offset: -2px;
             }
+            @keyframes tm-volume-options-fade-in {
+                from {
+                    opacity: 0;
+                }
+                to {
+                    opacity: 1;
+                }
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse {
+                display: grid;
+                grid-template-rows: 0fr;
+                margin-top: 0;
+                opacity: 0;
+                pointer-events: none;
+                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, visibility 0s linear 200ms;
+                visibility: hidden;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse[data-open="true"] {
+                grid-template-rows: 1fr;
+                margin-top: 6px;
+                opacity: 1;
+                pointer-events: auto;
+                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease 30ms, visibility 0s linear 0s;
+                visibility: visible;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse-inner {
+                min-height: 0;
+                overflow: hidden;
+            }
             #{{optionsPopupId}} .tm-volume-options-normalization-feedback {
                 background: rgba(255, 255, 255, 0.05);
                 border: 1px solid rgba(255, 255, 255, 0.09);
                 border-radius: 6px;
-                margin-top: 6px;
+                box-sizing: border-box;
+                min-height: calc(24px + 3 * 12px * 1.4);
                 padding: 8px 10px;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status {
@@ -161,13 +206,21 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 display: inline-block;
                 height: 6px;
                 margin-right: 7px;
+                transition: background-color 180ms ease;
                 vertical-align: 1px;
                 width: 6px;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="active"]::before {
                 background: #60cf83;
             }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="warning"]::before {
+                background: #f0b429;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="error"]::before {
+                background: #e85d5d;
+            }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
+                animation: tm-volume-options-fade-in 160ms ease;
                 white-space: pre-line;
             }
             #{{optionsPopupId}} .tm-volume-options-step-setting {
@@ -304,27 +357,38 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 background: rgba(255, 255, 255, 0.22);
                 border: 0;
                 border-radius: 10px;
+                box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
                 display: block;
                 flex-shrink: 0;
                 height: 18px;
                 position: relative;
+                transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1);
                 width: 32px;
             }
             .tm-volume-options-checkbox::after {
                 background: #fff;
-                border-radius: 50%;
+                border-radius: 999px;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
                 content: '';
                 height: 14px;
                 left: 2px;
                 position: absolute;
                 top: 2px;
+                transform: translateX(0);
+                transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 140ms ease;
                 width: 14px;
+            }
+            .tm-volume-options-row:active .tm-volume-options-checkbox::after {
+                width: 17px;
             }
             .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox {
                 background: {{accentDark}};
             }
             .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox::after {
-                left: 16px;
+                transform: translateX(14px);
+            }
+            .tm-volume-options-row[aria-checked="true"]:active .tm-volume-options-checkbox::after {
+                transform: translateX(11px);
             }
             .tm-volume-options-section-label + * {
                 padding-top: 2px;
@@ -489,9 +553,20 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
             }
         `;
 
-function getPlatformOptionsCss(platform, closeHideControlsClass) {
+function getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass) {
   if (platform === 'twitch') {
-    return `            .tm-volume-options-controls-shell-hold,
+    return `            #${optionsButtonId}-wrapper {
+                align-items: center;
+                display: inline-flex;
+                flex: 0 0 auto;
+                position: relative;
+            }
+            #${optionsButtonId} {
+                align-items: center;
+                display: inline-flex;
+                justify-content: center;
+            }
+            .tm-volume-options-controls-shell-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold #channel-player {
                 opacity: 1 !important;
@@ -532,6 +607,10 @@ export function installOptionsStyles({
     optionsButtonId,
     optionsPopupId,
     accentDark,
-    platformOptionsCss: getPlatformOptionsCss(platform, closeHideControlsClass)
+    optionsIconSize: platform === 'twitch' ? '20px' : '24px',
+    optionsFontFamily: platform === 'twitch'
+      ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)'
+      : '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif',
+    platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
   });
 }

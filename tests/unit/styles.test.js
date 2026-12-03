@@ -102,3 +102,27 @@ test('options button labels use zoom-stable centering rules', () => {
     dom.window.close();
   }
 });
+
+test('pill choreography fades controls immediately on collapse, honors reduced motion, and uses platform options typography', () => {
+  const youtube = installStyles('youtube');
+  const twitch = installStyles('twitch');
+  const youtubeSlider = youtube.document.getElementById('tm-volume-slider-style').textContent;
+  const youtubeOptions = youtube.document.getElementById('tm-volume-options-style').textContent;
+  const twitchOptions = twitch.document.getElementById('tm-volume-options-style').textContent;
+
+  assert.match(youtubeSlider, /\.tm-collapsed \.tm-volume-controls\s*{[^}]*transform:\s*translateX\(-6px\)[^}]*transition:\s*opacity 0\.11s ease-out 0s/s);
+  assert.match(youtubeSlider, /\.tm-expanded \.tm-volume-controls\s*{[^}]*transform:\s*translateX\(0\)/s);
+  assert.match(youtubeSlider, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(youtubeOptions, /font-family:\s*"YouTube Noto", Roboto/);
+  assert.match(twitchOptions, /font-family:\s*var\(--font-base, Inter, Roobert/);
+  assert.match(youtubeOptions, /backdrop-filter:\s*blur\(14px\)/);
+  assert.match(youtubeOptions, /\.tm-volume-options-checkbox\s*{[^}]*transition:\s*background-color 180ms/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-checkbox::after\s*{[^}]*transition:\s*transform 200ms/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-row\[aria-checked="true"\] \.tm-volume-options-checkbox::after\s*{[^}]*transform:\s*translateX\(14px\)/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-normalization-collapse\s*{[^}]*grid-template-rows:\s*0fr/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-normalization-collapse\[data-open="true"\]\s*{[^}]*grid-template-rows:\s*1fr/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-normalization-feedback\s*{[^}]*min-height:\s*calc\(/s);
+
+  youtube.dom.window.close();
+  twitch.dom.window.close();
+});

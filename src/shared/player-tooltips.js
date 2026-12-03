@@ -73,7 +73,8 @@ export function installPlayerTooltips(window, platform) {
   }
 
   function hide() {
-    window.clearTimeout(showTimer);
+    if (!showTimer && !observer && !tooltip && !target) { return; }
+    window.clearTimeout(showTimer); showTimer = null;
     observer?.disconnect(); observer = null;
     tooltip?.remove(); tooltip = null; target = null;
   }
@@ -121,8 +122,18 @@ export function installPlayerTooltips(window, platform) {
     tooltip.style.top = `${below ? (anchor.bottom - originY) / sy + 10 : above}px`;
     tooltip.style.setProperty('--tm-tooltip-arrow-x', `${Math.max(8, Math.min(width - 8, center - left))}px`);
     // Observe only while a tooltip is visible, to remove it with its control.
-    observer = new window.MutationObserver(() => {
-      if (!getVisiblePlayer(target) || tooltip.textContent !== target.dataset.tmTooltip) { hide(); }
+    const ignoredYoutubeProgressSelector = '.ytp-progress-bar-container, .ytp-time-display';
+    observer = new window.MutationObserver(mutations => {
+      if (platform === 'youtube' && mutations.every(mutation =>
+        mutation.type === 'attributes' && mutation.attributeName === 'style' &&
+        mutation.target.nodeType === 1 && mutation.target.closest?.(ignoredYoutubeProgressSelector))) {
+        return;
+      }
+      if (!getVisiblePlayer(target)) { hide(); return; }
+      const nextText = target.dataset.tmTooltip;
+      if (tooltip.textContent !== nextText) {
+        tooltip.textContent = nextText;
+      }
     });
     observer.observe(root, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['hidden', 'aria-expanded', 'data-tm-tooltip', 'data-a-visible', 'class', 'style'] });
@@ -145,9 +156,15 @@ export function installPlayerTooltips(window, platform) {
   }
   document.addEventListener('pointerover', event => {
     if (event.pointerType === 'touch') { return; }
-    const element = event.target.closest?.(selector);
+    const eventTarget = event.target;
+    if (!eventTarget || eventTarget.nodeType !== 1) { return; }
+    if (!target && platform === 'youtube') {
+      const player = document.getElementById('movie_player');
+      if (player && !player.contains(eventTarget)) { return; }
+    }
+    const element = eventTarget.closest?.(selector);
     if (element) { enter(element, platform === 'youtube' ? 0 : 200); }
-    else if (target && !target.contains(event.target)) { hide(); }
+    else if (target && !target.contains(eventTarget)) { hide(); }
   }, true);
   document.addEventListener('pointerout', event => {
     if (!target?.contains(event.target) || target.contains(event.relatedTarget)) { return; }
@@ -161,9 +178,10 @@ export function installPlayerTooltips(window, platform) {
   for (const type of ['pointerdown', 'click']) { document.addEventListener(type, hide, true); }
   document.addEventListener('keydown', event => { if (event.key === 'Escape') { hide(); } }, true);
   window.addEventListener('scroll', event => {
+    if (!target && !showTimer) { return; }
     // Scrolling elsewhere (including the volume slider) cannot move this anchor.
     if (event.target === document || event.target === window || event.target.contains?.(target)) { hide(); }
-  }, true);
-  window.addEventListener('resize', hide);
+  }, { capture: true, passive: true });
+  window.addEventListener('resize', hide, { passive: true });
   document.addEventListener('fullscreenchange', hide);
 }

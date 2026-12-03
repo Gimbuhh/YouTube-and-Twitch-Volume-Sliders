@@ -289,21 +289,24 @@ const SLIDER_STYLE_TEMPLATE = String.raw`
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
 }
 
 #{{overlayId}}.tm-collapsed .tm-volume-controls {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
 }
 
 #{{overlayId}}.tm-expanded .tm-volume-controls {
   opacity: 1;
   pointer-events: auto;
   visibility: visible;
-  transition: opacity 0.1s ease, visibility 0s linear 0s;
+  transform: translateX(0);
+  transition: opacity 0.16s ease 0.035s, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1) 0.02s, visibility 0s linear 0s;
 }
 
 #{{overlayId}} .tm-volume-top-row {
@@ -390,6 +393,20 @@ const SLIDER_STYLE_TEMPLATE = String.raw`
   background: rgba(255,255,255,0.46);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  #{{overlayId}},
+  #{{overlayId}} .tm-volume-controls,
+  #{{overlayId}} .tm-volume-icon-cell,
+  #{{overlayId}} input[type=range],
+  #{{overlayId}} input[type=range]::-webkit-slider-thumb,
+  #{{overlayId}} input[type=range]::-moz-range-thumb {
+    transition: none !important;
+  }
+  #{{overlayId}} .tm-volume-controls {
+    transform: none;
+  }
+}
+
         `;
 
 const YOUTUBE_LABEL_VISUAL_CSS = "  font: 500 14px/40px \"YouTube Noto\", Roboto, Arial, Helvetica, sans-serif;\n  color: #fff;\n  text-align: center;\n  text-shadow: 0 0 2px rgb(0, 0, 0);\n  user-select: none;\n  letter-spacing: 0;\n";
@@ -397,7 +414,12 @@ const YOUTUBE_LABEL_VISUAL_CSS = "  font: 500 14px/40px \"YouTube Noto\", Roboto
 function getSliderPlatformStyles(platform, overlayId) {
   if (platform !== 'twitch') {
     return {
-      platformFootprintCss: '',
+      platformFootprintCss: `
+#movie_player.ytp-delhi-modern #${overlayId} .tm-volume-panel-bg {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+`,
       compactCss: '\n',
       smallDefaultSelectors: `#${overlayId}`,
       smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic`,

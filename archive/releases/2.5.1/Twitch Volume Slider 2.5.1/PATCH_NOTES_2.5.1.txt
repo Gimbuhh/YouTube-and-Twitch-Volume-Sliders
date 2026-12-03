@@ -1,7 +1,0 @@
-# Volume Sliders 2.5.1
-
-## Changed
-
-- Fixed Twitch's on-video slider so clicking the video after a slider interaction keeps Twitch's native controls open long enough for the click to behave normally.
-- Makes the visible slider bar thinner while keeping the larger click and drag target.
-- Adds a Bar thickness preference from 25% to 125%, where 100% matches the version 2.5 bar thickness and the default is 50%.

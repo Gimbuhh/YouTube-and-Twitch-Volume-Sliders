@@ -16,9 +16,11 @@ test('extension frames relay only unhandled player keys and preserve interactive
   };
   const arrow = key(empty, 'ArrowUp'); await Promise.resolve(); assert.equal(sent.at(-1).key, 'ArrowUp');
   assert.equal(arrow.defaultPrevented, true, 'forwarding owns the browser default action');
+  const mute = key(empty, 'M'); await Promise.resolve(); assert.equal(sent.at(-1).key, 'm');
+  assert.equal(mute.defaultPrevented, true, 'relayed mute owns the keypress');
   const count = sent.length;
   key(f.document.querySelector('input'), 'ArrowDown'); key(f.document.querySelector('button'), ' ');
-  key(empty, 'a'); key(empty, ' ', { repeat: true }); key(empty, 'ArrowDown', { ctrlKey: true });
+  key(empty, 'a'); key(empty, ' ', { repeat: true }); key(empty, 'm', { repeat: true }); key(empty, 'ArrowDown', { ctrlKey: true });
   empty.addEventListener('keydown', event => event.preventDefault());
   key(empty, 'ArrowDown'); await Promise.resolve(); assert.equal(sent.length, count);
 });

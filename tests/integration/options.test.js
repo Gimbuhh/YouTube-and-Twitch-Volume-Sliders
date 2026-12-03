@@ -121,8 +121,13 @@ for (const config of platforms) test(`${config.name}: replacing idle options pop
     assert.equal(listenerCount(), 0, 'idle options need no page-level release listeners');
     showAppearance(popup);
     const size = popup.querySelector('#tm-volume-options-size-section input');
+    const overlay = runtime.document.getElementById('tm-volume-slider-overlay');
     size.dispatchEvent(new runtime.window.Event('pointerdown', { bubbles: true }));
-    assert.equal(listenerCount(), 0, 'size has no preview to finish');
+    assert.equal(overlay.dataset.tmOptionsPreview, 'size', 'size drag starts an expanded preview');
+    assert.ok(listenerCount() > 0, 'active size preview listens for release');
+    runtime.window.dispatchEvent(new runtime.window.Event('pointerup'));
+    assert.equal(listenerCount(), 0, 'releasing size preview cleans up listeners');
+    assert.equal(overlay.dataset.tmOptionsPreview, undefined);
     close();
     popup.remove();
   }

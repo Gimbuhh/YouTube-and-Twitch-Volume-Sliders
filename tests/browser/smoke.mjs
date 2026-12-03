@@ -81,8 +81,12 @@ async function assertModeDropdown(page, platform) {
   for (const close of ['Escape', 'Enter', 'outside']) {
     if (close === 'Enter') await mode.press('Space');
     else await mode.click();
-    await page.waitForFunction(() => document.querySelector('#tm-volume-options-mode').matches(':open'));
-    assert.notEqual(await mode.evaluate(element => getComputedStyle(element).backgroundImage), closed.arrow, `${platform}: open picker shows the up arrow`);
+    await page.waitForFunction(() => {
+      const element = document.querySelector('#tm-volume-options-mode');
+      if (!element?.matches(':open')) return false;
+      window.__smokeOpenArrow = getComputedStyle(element).backgroundImage;
+      return true;
+    });
     if (close === 'Escape' && process.env.VOLUME_SLIDER_SCREENSHOTS) {
       await mkdir(process.env.VOLUME_SLIDER_SCREENSHOTS, { recursive: true });
       await page.screenshot({ path: join(process.env.VOLUME_SLIDER_SCREENSHOTS, `${platform}-mode-open.png`) });
@@ -90,6 +94,7 @@ async function assertModeDropdown(page, platform) {
     if (close === 'outside') await page.locator('.tm-volume-options-title').click();
     else await page.keyboard.press(close);
     await page.waitForFunction(() => !document.querySelector('#tm-volume-options-mode').matches(':open'));
+    assert.notEqual(await page.evaluate(() => window.__smokeOpenArrow), closed.arrow, `${platform}: open picker shows the up arrow`);
     assert.equal(await mode.evaluate(element => getComputedStyle(element).backgroundImage), closed.arrow, `${platform}: ${close} restores the down arrow`);
     assert.equal(await page.locator('#tm-volume-options-popup').isVisible(), true, `${platform}: dismissing the picker keeps Options open`);
   }
@@ -106,10 +111,12 @@ async function optionsButtonMotionSmoke(browser, platform) {
     const button = page.locator('#tm-volume-options-button');
     const handles = button.locator('.tm-options-handle');
     const closed = await handles.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().x));
+    const svgScale = await button.locator('svg').evaluate(svg => svg.getBoundingClientRect().width / 24);
+    assert.equal(svgScale, youtube ? 1 : 20 / 24, `${platform}: Options icon matches native platform icon scale`);
     const bounds = await button.boundingBox();
-    const settle = target => page.waitForFunction(({ closed, target }) =>
+    const settle = target => page.waitForFunction(({ closed, target, svgScale }) =>
       [...document.querySelectorAll('#tm-volume-options-button .tm-options-handle')].every((node, i) =>
-        Math.abs(node.getBoundingClientRect().x - closed[i] - target[i]) < .05), { closed, target });
+        Math.abs(node.getBoundingClientRect().x - closed[i] - target[i] * svgScale) < .05), { closed, target, svgScale });
     assert.equal(closed.length, 3);
     assert.deepEqual(await handles.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).transitionDuration)), ['0.18s', '0.18s', '0.18s']);
     if (process.env.VOLUME_SLIDER_SCREENSHOTS) {
@@ -272,14 +279,6 @@ async function youtubeSmoke(browser){
       majorTickCount:document.querySelectorAll('.tm-slider-tick-major').length
     }));
     assert.deepEqual(twoStepState,{saved:'2',sliderStep:'1',behaviorStep:'2',tickInterval:'2',tickCount:49,majorTickCount:9});
-    const fineStepGeometry=await page.evaluate(()=>{
-      const range=document.querySelector('#tm-volume-slider-range').getBoundingClientRect();
-      const centerOf=pct=>{
-        const rect=document.querySelector(`.tm-slider-tick[data-tm-tick-pct="${pct}"]`).getBoundingClientRect();
-        return rect.left+(rect.width/2);
-      };
-      return {tick18:centerOf(18),tick46:centerOf(46),tick48:centerOf(48),tick50:centerOf(50),y:range.top+(range.height/2)};
-    });
     await page.evaluate(()=>{
       const slider=document.querySelector('#tm-volume-slider-range');
       window.__smokeMajorPressWrites=[];
@@ -287,6 +286,21 @@ async function youtubeSmoke(browser){
       slider.value='50';
       slider.dispatchEvent(new Event('input',{bubbles:true}));
       window.__smokeMajorPressWrites=[];
+    });
+    await page.waitForFunction(() => {
+      const overlay = document.querySelector('#tm-volume-slider-overlay');
+      const controls = overlay?.querySelector('.tm-volume-controls');
+      const transform = controls ? getComputedStyle(controls).transform : '';
+      return overlay?.getBoundingClientRect().width > 200 &&
+        (transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)');
+    });
+    const fineStepGeometry=await page.evaluate(()=>{
+      const range=document.querySelector('#tm-volume-slider-range').getBoundingClientRect();
+      const centerOf=pct=>{
+        const rect=document.querySelector(`.tm-slider-tick[data-tm-tick-pct="${pct}"]`).getBoundingClientRect();
+        return rect.left+(rect.width/2);
+      };
+      return {tick18:centerOf(18),tick46:centerOf(46),tick48:centerOf(48),tick50:centerOf(50),y:range.top+(range.height/2)};
     });
     await page.mouse.click(fineStepGeometry.tick18,fineStepGeometry.y);
     assert.equal(Number(await slider.inputValue()),20,'major-tick magnet bypasses the nearby fine value');

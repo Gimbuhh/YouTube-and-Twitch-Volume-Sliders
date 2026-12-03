@@ -1,7 +1,9 @@
 import { ownsMediaOutput, registerExternalMediaOutput } from '../shared/normalization-output.js';
 
 const buttons = new WeakMap();
+const lastOwnedState = new WeakMap();
 const selector = '[data-a-target="seventv-player-audio-compressor-button"]';
+const chatSelector = '.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
 const explanation = '7TV compressor unavailable while Volume Slider controls audio. Reload with Auto-normalize volume off to use it.';
 
 export function registerExistingTwitchAudio(window, video) {
@@ -14,11 +16,29 @@ export function registerExistingTwitchAudio(window, video) {
 
 export function syncTwitchAudioCompatibility(window, video, mutations) {
   // Reuse the existing page observer without rescanning controls for chat traffic.
-  if (mutations && !mutations.some(({ target, addedNodes }) => target.nodeType === 1 && target.closest(selector)
-    || [...addedNodes].some(node => node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))))) {
-    return;
+  if (mutations) {
+    let relevant = false;
+    for (const { target, addedNodes } of mutations) {
+      if (target.nodeType === 1) {
+        if (target.closest(chatSelector)) continue;
+        if (target.closest(selector)) { relevant = true; break; }
+      }
+      for (const node of addedNodes) {
+        if (node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))) {
+          relevant = true;
+          break;
+        }
+      }
+      if (relevant) break;
+    }
+    if (!relevant) return;
   }
   const owned = ownsMediaOutput(window, video);
+  if (!mutations) {
+    const previous = lastOwnedState.get(window);
+    if (previous && previous.video === video && previous.owned === owned) return;
+  }
+  lastOwnedState.set(window, { video, owned });
   for (const button of window.document.querySelectorAll(selector)) {
     let saved = buttons.get(button);
     if (owned) {

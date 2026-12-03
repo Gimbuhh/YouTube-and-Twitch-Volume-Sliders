@@ -1,11 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { getOptionsPopupFocusable } from '../../src/shared/options.js';
+import { bindOptionsPopupKeyboard, getOptionsPopupFocusable } from '../../src/shared/options.js';
 
 test('focusable options exclude hidden ancestors and roving radio stops',()=>{
   const dom=new JSDOM('<div id="popup"><button id="first">First</button><div style="display:none"><button id="hidden">Hidden</button></div><div role="radiogroup"><button id="selected" role="radio" tabindex="0">Selected</button><button id="other" role="radio" tabindex="-1">Other</button></div></div>');
   const popup=dom.window.document.getElementById('popup');
   assert.deepEqual(getOptionsPopupFocusable(popup).map(element=>element.id),['first','selected']);
+  dom.window.close();
+});
+
+test('Escape keeps the options dialog open while a native select picker is open',()=>{
+  const dom=new JSDOM('<div id="popup"><select id="mode"><option>On</option></select></div>');
+  const { document }=dom.window;
+  const popup=document.getElementById('popup');
+  const select=document.getElementById('mode');
+  let closed=0;
+  let open=true;
+  const origQuerySelector=popup.querySelector.bind(popup);
+  popup.querySelector=selector=>selector==='select:open'?(open?select:null):origQuerySelector(selector);
+  const cleanup=bindOptionsPopupKeyboard({document,popup,closePopup:()=>{closed++;}});
+
+  const firstEscape=new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+  select.dispatchEvent(firstEscape);
+  assert.equal(closed,0);
+  assert.equal(firstEscape.defaultPrevented,false);
+
+  open=false;
+  const secondEscape=new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+  select.dispatchEvent(secondEscape);
+  assert.equal(closed,1);
+  assert.equal(secondEscape.defaultPrevented,true);
+
+  cleanup();
   dom.window.close();
 });

@@ -153,7 +153,10 @@ export function acquireMediaOutput(window, video, { onPause } = {}) {
     const Context = window.AudioContext || window.webkitAudioContext;
     const context = new Context({ latencyHint: 'interactive' });
     document.context = context;
-    const resume = () => { reconcile(document).catch(() => {}); };
+    const resume = () => {
+      if (document.context.state === 'running' || !document.active.size) return;
+      reconcile(document).catch(() => {});
+    };
     window.document.addEventListener('pointerdown', resume, true);
     window.document.addEventListener('keydown', resume, true);
   }
