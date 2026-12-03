@@ -6368,7 +6368,13 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         if (!(target instanceof window.Element) || isEditableTarget(target)) return;
         const activePlayer = getPlayerContainer(video) || player;
         const muteButton = event.type === "click" && target.closest('[data-a-target="player-mute-unmute-button"]') && activePlayer.contains(target);
-        const muteKey = event.type === "keydown" && !event.repeat && event.key.toLowerCase() === "m";
+        const isMuteKey = event.type === "keydown" && event.key.toLowerCase() === "m";
+        if (isMuteKey && event.repeat) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          return;
+        }
+        const muteKey = isMuteKey && !event.repeat;
         if (!muteButton && !muteKey) return;
         const before = isMuted(video);
         markUserVolumeIntent();
@@ -6379,9 +6385,11 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           if (muteKey && before !== isMuted(video)) keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
         }, 0);
       };
-      for (const type of ["click", "keydown"]) document.addEventListener(type, onNativeMuteInput, true);
+      window.addEventListener("keydown", onNativeMuteInput, true);
+      document.addEventListener("click", onNativeMuteInput, true);
       cleanupRegistry.add(() => {
-        for (const type of ["click", "keydown"]) document.removeEventListener(type, onNativeMuteInput, true);
+        window.removeEventListener("keydown", onNativeMuteInput, true);
+        document.removeEventListener("click", onNativeMuteInput, true);
       });
       const onLayoutChange = () => {
         if (!overlay.isConnected) return;

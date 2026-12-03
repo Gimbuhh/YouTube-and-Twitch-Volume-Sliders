@@ -1522,12 +1522,25 @@ for (const config of platforms) test(`${config.name}: wheel scrolling works acro
   assert.equal(slider.value, '55');
   assert.equal(fixture.state.volume, config.file === 'youtube' ? 55 : .55);
 
-  if (config.file === 'youtube') {
-    const initialMuted = fixture.state.muted;
-    const repeatedM = new runtime.window.KeyboardEvent('keydown', { key: 'm', repeat: true, bubbles: true, cancelable: true });
-    runtime.document.body.dispatchEvent(repeatedM);
-    assert.equal(fixture.state.muted, initialMuted, 'held M key repeat does not strobe mute');
-  }
+  const initialMuted = fixture.state.muted;
+  let nativeRepeatHits = 0;
+  runtime.document.addEventListener('keydown', event => {
+    if (event.key.toLowerCase() === 'm' && event.repeat && !event.target?.closest?.('input')) {
+      nativeRepeatHits += 1;
+      fixture.state.muted = !fixture.state.muted;
+    }
+  });
+  const repeatedM = new runtime.window.KeyboardEvent('keydown', { key: 'm', repeat: true, bubbles: true, cancelable: true });
+  runtime.document.body.dispatchEvent(repeatedM);
+  assert.equal(repeatedM.defaultPrevented, true, `${config.name}: held M key repeat is cancelled before native site handlers`);
+  assert.equal(nativeRepeatHits, 0, `${config.name}: held M key repeat does not reach native site mute listener`);
+  assert.equal(fixture.state.muted, initialMuted, `${config.name}: held M key repeat does not strobe mute`);
+
+  const textInput = runtime.document.createElement('input');
+  runtime.document.body.appendChild(textInput);
+  const inputRepeatM = new runtime.window.KeyboardEvent('keydown', { key: 'm', repeat: true, bubbles: true, cancelable: true });
+  textInput.dispatchEvent(inputRepeatM);
+  assert.equal(inputRepeatM.defaultPrevented, false, `${config.name}: held M key repeat still works in text inputs`);
 });
 
 for (const config of platforms) test(`${config.name}: storage events sync settings across tabs and legacy keys are cleaned up`, async t => {

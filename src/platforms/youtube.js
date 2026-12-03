@@ -698,14 +698,14 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
             if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             const muteKey = event.key.toLowerCase() === 'm';
             if (!muteKey && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-            if (muteKey && event.repeat) return;
             if (isOptionsPopupOpen()) return;
             if (isEditableTarget(event.target)) return;
             if (muteKey) {
-                // Own this shortcut just like the arrows, so YouTube cannot
-                // also display its native mute bezel for the same keypress.
+                // Own this shortcut (including held repeats) just like the arrows,
+                // so YouTube cannot toggle mute again or display its native bezel.
                 event.preventDefault();
-                event.stopPropagation();
+                event.stopImmediatePropagation();
+                if (event.repeat) return;
                 toggleMute(video);
                 saveMute(isMuted(video));
                 setSliderFromPlayer(slider, label, video);
@@ -717,8 +717,8 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
             applyKeyboardVolumeStep(event, { markInteraction: false });
             keyboardFeedback.show(Number(slider.value), isMuted(video));
         };
-        document.addEventListener('keydown', applyPlayerKeyboardVolumeInput, true);
-        cleanupRegistry.add(() => document.removeEventListener('keydown', applyPlayerKeyboardVolumeInput, true));
+        window.addEventListener('keydown', applyPlayerKeyboardVolumeInput, true);
+        cleanupRegistry.add(() => window.removeEventListener('keydown', applyPlayerKeyboardVolumeInput, true));
 
         const onVideoVolumeChange = () => {
             if (!document.getElementById(OVERLAY_ID)) return;

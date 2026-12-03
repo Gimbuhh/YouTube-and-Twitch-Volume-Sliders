@@ -19,7 +19,9 @@ All notable changes to the maintained userscripts are documented here. Historica
 - **Both:** The **Auto-normalize volume** status card expands and collapses smoothly in a single motion at its full height instead of jumping in two steps as live audio details load or playback pauses (respecting `prefers-reduced-motion`).
 - **Both:** The normalization waveform tooltip displays live output and selected levels while active, and the Options Audio status dot distinguishes active, idle, warning, and error states.
 - **Both:** Dragging **On-video size** previews the expanded volume pill live.
-- **Both:** Background main-thread overhead is lower across idle paused tabs, live playback, typing and pointer gestures, slider dragging, tooltip observation, and Twitch chat mutations.
+- **Both:** Performance improvements reduce CPU and DOM work across playback, idle tabs, and UI interactions:
+  - Audio normalization moves sample validation out of the per-sample loop, maintains an incremental sorted loudness window instead of sorting every frame, caches its AudioWorklet module per `AudioContext`, pauses background checks on settled paused tabs, and skips UI refreshes when visible output levels have not changed.
+  - Slider dragging avoids synchronous `getComputedStyle` reads via CSS `var()` math, tick layout updates skip unchanged passes, tooltip scroll/resize listeners are passive, resize updates coalesce into `requestAnimationFrame`, and Twitch filters chat and custom-UI mutations in a single pass.
 - **YouTube:** The expanded pill applies a subtle frosted backdrop blur when YouTube's modern player layout is active.
 - **Twitch:** **Volume Slider Options** uses a 20 px icon matching native Twitch player controls and self-contained wrapper layout styling.
 
