@@ -7,7 +7,7 @@ import { assertOnlyExpectedNewChanges, restoreReleaseState, snapshotFiles } from
 
 test('release status validation allows only declared new outputs', () => {
   const before = ' M src/shared/options.js\n?? release-notes/3.1.md\n';
-  const expected = `${before} M package.json\n M dist/youtube-volume-slider.user.js\n M dist/twitch-volume-slider.user.js\n`;
+  const expected = `${before} M package.json\n M package-lock.json\n M dist/youtube-volume-slider.user.js\n M dist/twitch-volume-slider.user.js\n`;
   assert.doesNotThrow(() => assertOnlyExpectedNewChanges(before, expected));
   assert.throws(() => assertOnlyExpectedNewChanges(before, `${expected}?? debug-output.txt\n`), /debug-output\.txt/);
 });

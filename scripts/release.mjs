@@ -31,6 +31,7 @@ export function parseStatusPaths(status) {
 
 function isExpectedReleasePath(path) {
   return path === 'package.json' ||
+    path === 'package-lock.json' ||
     path === 'src/entries/youtube.user.js' ||
     path === 'src/entries/twitch.user.js' ||
     path === 'dist/youtube-volume-slider.user.js' ||
@@ -78,6 +79,9 @@ async function preflight(version) {
   const packageSource = await readFile(packageFile, 'utf8');
   const packageData = JSON.parse(packageSource);
   if (!/^\d+(?:\.\d+)*$/.test(packageData.version)) throw new Error('package.json has a non-numeric version');
+  const lockFile = resolve(root, 'package-lock.json');
+  const lockSource = await readFile(lockFile, 'utf8').catch(error => error.code === 'ENOENT' ? null : Promise.reject(error));
+  const lockData = lockSource ? JSON.parse(lockSource) : null;
 
   const entries = [];
   for (const platform of platforms) {
@@ -87,7 +91,7 @@ async function preflight(version) {
     if (current !== packageData.version) throw new Error(`${platform}: entry version does not match package.json`);
     entries.push({ platform, file, source });
   }
-  return { notes, packageFile, packageSource, packageData, entries, beforeStatus: gitStatus() };
+  return { notes, packageFile, packageSource, packageData, lockFile, lockData, entries, beforeStatus: gitStatus() };
 }
 
 export async function runRelease(version) {
@@ -95,6 +99,7 @@ export async function runRelease(version) {
   const state = await preflight(version);
   const ownedFiles = [
     state.packageFile,
+    ...(state.lockData ? [state.lockFile] : []),
     ...state.entries.map(entry => entry.file),
     ...platforms.map(platform => fileURLToPath(distPath(platform)))
   ];
@@ -103,6 +108,11 @@ export async function runRelease(version) {
   try {
     state.packageData.version = version;
     await writeFile(state.packageFile, `${JSON.stringify(state.packageData, null, 2)}\n`);
+    if (state.lockData) {
+      state.lockData.version = version;
+      if (state.lockData.packages?.['']) state.lockData.packages[''].version = version;
+      await writeFile(state.lockFile, `${JSON.stringify(state.lockData, null, 2)}\n`);
+    }
     for (const entry of state.entries) {
       await writeFile(entry.file, updateEntryMetadata(entry.source, version));
     }

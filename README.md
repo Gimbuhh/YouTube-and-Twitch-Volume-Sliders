@@ -136,14 +136,14 @@ npm is the repository's only supported package manager.
 npm ci
 npm run browsers:install
 npm run check
-npm run release -- 2.5
+npm run release -- 3.1
 ```
 
 Edit canonical code under `src/`; never edit `dist/` manually. `dist/` is deterministically generated from `src/`, and historical releases are published on GitHub Releases and preserved in Git tags. See [architecture](docs/architecture.md), [testing](docs/testing.md), [releasing](docs/releasing.md), and [contributing](CONTRIBUTING.md).
 
 Full verification requires Google Chrome, the isolated Firefox test build, and FFmpeg. `npm test` and `npm run check` include both browsers by default; use `npm run check:core` for a quick browser-independent development check.
 
-The userscripts and this repository are made and maintained with Codex.
+The userscripts and this repository are made and maintained with AI.
 
 `node_modules/` is machine-local and intentionally excluded. Recreate it with `npm ci` and the frozen lockfile instead of copying it between Windows and macOS; npm installs native packages for the current machine.
 
@@ -151,7 +151,7 @@ The userscripts and this repository are made and maintained with Codex.
 
 Every release contains the standalone `.user.js` files available for that version and matching release notes. The maintained history is recorded in the [changelog](CHANGELOG.md), and the evidence-based [version history](docs/version-history.md) covers original pre-project builds published on GitHub Releases.
 
-Pull requests and pushes run the full check on Windows. A version tag such as `v2.5` runs the checks again and publishes both verified scripts as GitHub Release assets. See [releasing](docs/releasing.md) for the maintainer workflow.
+Pull requests and pushes run the core and Chrome checks on Windows and the Firefox suite on Linux. Pushing a version tag such as `v3.1` reruns both browser suites and publishes both verified scripts as GitHub Release assets. See [releasing](docs/releasing.md) for the maintainer workflow.
 
 ## Contributing
 
