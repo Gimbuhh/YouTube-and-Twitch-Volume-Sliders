@@ -332,13 +332,14 @@ Introduces scroll-wheel volume control on the circular button and redesigns the 
 
 ## 2.4 - 2026-06-19
 
-Rebuilds both userscripts on a modular shared codebase with improved accessibility, mute preservation, and navigation cleanup.
-
-### Highlights
+### Accessibility & Fixes
 
 - **Preserved mute on restore** — Restoring saved volume on page load no longer unmutes a muted player; direct slider changes still unmute as expected.
-- **Improved keyboard accessibility** — Replaces the click-only mute control with a native keyboard-accessible button and adds proper focus management to the options dialog.
+- **Keyboard accessibility** — Replaces the click-only mute control with a native keyboard-accessible button and adds proper focus management to the options dialog.
 - **Clean navigation teardown** — Cleans up detached overlay elements and listeners automatically when switching videos or channels.
+
+### Under the Hood
+
 - **Shared modular architecture** — Splits YouTube and Twitch scripts into shared modules with deterministic standalone builds and automated verification.
 
 ## Historical Releases
