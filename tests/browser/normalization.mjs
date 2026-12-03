@@ -6,7 +6,15 @@ import { tmpdir } from 'node:os';
 import { launchChrome } from '../helpers/browser.js';
 import { checkIdleResumeRace } from '../helpers/resume-race.mjs';
 
-const directory = process.argv[2] || fileURLToPath(new URL('../../dist/', import.meta.url));
+const cliArgs = process.argv.slice(2);
+const platformArg = cliArgs.find((arg) => arg.startsWith('--platform='));
+const requestedPlatform = platformArg ? platformArg.slice('--platform='.length) : null;
+if (requestedPlatform && !['youtube', 'twitch'].includes(requestedPlatform)) {
+  throw new Error(`Unsupported platform: ${requestedPlatform}`);
+}
+const directory = cliArgs.find((arg) => !arg.startsWith('--')) || fileURLToPath(new URL('../../dist/', import.meta.url));
+const platforms = requestedPlatform ? [requestedPlatform] : ['youtube', 'twitch'];
+const resultsFilename = requestedPlatform ? `browser-results-${requestedPlatform}.json` : 'browser-results.json';
 const resultsDirectory = process.env.VOLUME_SLIDER_NORMALIZATION_RESULTS || join(tmpdir(), 'volume-slider-native-checks');
 await mkdir(resultsDirectory, { recursive: true });
 const rate = 48000, count = rate * 12;
@@ -26,7 +34,7 @@ for (let i = 0; i < count; i++) monoWav.writeInt16LE(wav.readInt16LE(44 + i * 4)
 const browser = await launchChrome(['--autoplay-policy=no-user-gesture-required', '--disable-background-networking', '--mute-audio']);
 const results = [];
 try {
-  for (const platform of ['youtube', 'twitch']) for (const mode of ['worklet', 'native', 'source-order', 'priming', 'compensated', 'csp', 'unavailable', 'activation']) {
+  for (const platform of platforms) for (const mode of ['worklet', 'native', 'source-order', 'priming', 'compensated', 'csp', 'unavailable', 'activation']) {
     const native = mode !== 'worklet';
     const compensation = mode === 'compensated' ? .54 : 1;
     const youtube = platform === 'youtube', origin = youtube ? 'https://www.youtube.com' : 'https://www.twitch.tv', prefix = youtube ? 'yt' : 'twitch';
@@ -233,4 +241,4 @@ try {
     console.log(`${platform}/${mode}: live graph, peak protection and controls passed`);
     await context.close();
   }
-} finally { await browser.close(); await writeFile(join(resultsDirectory, 'browser-results.json'), JSON.stringify(results, null, 2)); }
+} finally { await browser.close(); await writeFile(join(resultsDirectory, resultsFilename), JSON.stringify(results, null, 2)); }
