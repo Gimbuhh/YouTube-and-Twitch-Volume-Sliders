@@ -87,14 +87,18 @@ export function createOptionsUi(dependencies) {
 
   function syncNormalizationStatus(popup) {
     if (!popup) return;
+    const enabled = isNormalizationEnabled();
     const statusEl = popup.querySelector('#tm-volume-options-normalization-status');
     const status = getNormalizationStatus();
     if (statusEl) {
       if (statusEl.textContent !== status) statusEl.textContent = status;
       statusEl.dataset.state = getNormalizationStatusState(status);
     }
-    const feedback = popup.querySelector('.tm-volume-options-normalization-feedback');
-    if (feedback) feedback.hidden = !isNormalizationEnabled();
+    const collapse = popup.querySelector('.tm-volume-options-normalization-collapse');
+    if (collapse) {
+      collapse.dataset.open = enabled ? 'true' : 'false';
+      collapse.setAttribute('aria-hidden', enabled ? 'false' : 'true');
+    }
     const detailsEl = popup.querySelector('#tm-volume-options-normalization-details');
     const details = getNormalizationDetails();
     if (detailsEl) {
@@ -325,20 +329,30 @@ export function createOptionsUi(dependencies) {
           textContent: 'Keeps sources closer in loudness. Your slider sets the listening level. Increases are limited to normal player volume.',
           hidden: true
         }),
-        el('div', { className: 'tm-volume-options-normalization-feedback' },
-          el('p', {
-            id: 'tm-volume-options-normalization-status',
-            className: 'tm-volume-options-help',
-            attrs: { role: 'status' },
-            textContent: getNormalizationStatus()
-          }),
-          el('p', {
-            id: 'tm-volume-options-normalization-details',
-            className: 'tm-volume-options-help',
-            attrs: { 'aria-live': 'off' },
-            textContent: detailsText,
-            hidden: !detailsText
-          })
+        el('div', {
+          className: 'tm-volume-options-normalization-collapse',
+          attrs: {
+            'data-open': isNormalizationEnabled() ? 'true' : 'false',
+            'aria-hidden': isNormalizationEnabled() ? 'false' : 'true'
+          }
+        },
+          el('div', { className: 'tm-volume-options-normalization-collapse-inner' },
+            el('div', { className: 'tm-volume-options-normalization-feedback' },
+              el('p', {
+                id: 'tm-volume-options-normalization-status',
+                className: 'tm-volume-options-help',
+                attrs: { role: 'status' },
+                textContent: getNormalizationStatus()
+              }),
+              el('p', {
+                id: 'tm-volume-options-normalization-details',
+                className: 'tm-volume-options-help',
+                attrs: { 'aria-live': 'off' },
+                textContent: detailsText,
+                hidden: !detailsText
+              })
+            )
+          )
         ),
         el('div', { className: 'tm-volume-options-step-setting', id: 'tm-volume-options-step-section' },
           sectionLabel('Adjustment step'),

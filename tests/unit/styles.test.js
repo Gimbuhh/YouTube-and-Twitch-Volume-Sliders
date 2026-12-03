@@ -119,6 +119,9 @@ test('pill choreography fades controls immediately on collapse, honors reduced m
   assert.match(youtubeOptions, /\.tm-volume-options-checkbox\s*{[^}]*transition:\s*background-color 180ms/s);
   assert.match(youtubeOptions, /\.tm-volume-options-checkbox::after\s*{[^}]*transition:\s*transform 200ms/s);
   assert.match(youtubeOptions, /\.tm-volume-options-row\[aria-checked="true"\] \.tm-volume-options-checkbox::after\s*{[^}]*transform:\s*translateX\(14px\)/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-normalization-collapse\s*{[^}]*grid-template-rows:\s*0fr/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-normalization-collapse\[data-open="true"\]\s*{[^}]*grid-template-rows:\s*1fr/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-normalization-feedback\s*{[^}]*min-height:\s*calc\(/s);
 
   youtube.dom.window.close();
   twitch.dom.window.close();

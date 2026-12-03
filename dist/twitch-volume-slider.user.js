@@ -3280,8 +3280,11 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             }
             @media (prefers-reduced-motion: reduce) {
                 #{{optionsButtonId}} .tm-options-handle,
+                #{{optionsPopupId}} .tm-volume-options-normalization-collapse,
+                #{{optionsPopupId}} #tm-volume-options-normalization-details,
                 .tm-volume-options-checkbox,
                 .tm-volume-options-checkbox::after {
+                    animation: none;
                     transition: none;
                 }
                 .tm-volume-options-row:active .tm-volume-options-checkbox::after {
@@ -3403,11 +3406,41 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 outline: 2px solid {{accentDark}};
                 outline-offset: -2px;
             }
+            @keyframes tm-volume-options-fade-in {
+                from {
+                    opacity: 0;
+                }
+                to {
+                    opacity: 1;
+                }
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse {
+                display: grid;
+                grid-template-rows: 0fr;
+                margin-top: 0;
+                opacity: 0;
+                pointer-events: none;
+                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, visibility 0s linear 200ms;
+                visibility: hidden;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse[data-open="true"] {
+                grid-template-rows: 1fr;
+                margin-top: 6px;
+                opacity: 1;
+                pointer-events: auto;
+                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease 30ms, visibility 0s linear 0s;
+                visibility: visible;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-collapse-inner {
+                min-height: 0;
+                overflow: hidden;
+            }
             #{{optionsPopupId}} .tm-volume-options-normalization-feedback {
                 background: rgba(255, 255, 255, 0.05);
                 border: 1px solid rgba(255, 255, 255, 0.09);
                 border-radius: 6px;
-                margin-top: 6px;
+                box-sizing: border-box;
+                min-height: calc(24px + 3 * 12px * 1.4);
                 padding: 8px 10px;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status {
@@ -3421,6 +3454,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 display: inline-block;
                 height: 6px;
                 margin-right: 7px;
+                transition: background-color 180ms ease;
                 vertical-align: 1px;
                 width: 6px;
             }
@@ -3434,6 +3468,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 background: #e85d5d;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
+                animation: tm-volume-options-fade-in 160ms ease;
                 white-space: pre-line;
             }
             #{{optionsPopupId}} .tm-volume-options-step-setting {
@@ -3918,14 +3953,18 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     }
     function syncNormalizationStatus(popup) {
       if (!popup) return;
+      const enabled = isNormalizationEnabled();
       const statusEl = popup.querySelector("#tm-volume-options-normalization-status");
       const status = getNormalizationStatus();
       if (statusEl) {
         if (statusEl.textContent !== status) statusEl.textContent = status;
         statusEl.dataset.state = getNormalizationStatusState(status);
       }
-      const feedback = popup.querySelector(".tm-volume-options-normalization-feedback");
-      if (feedback) feedback.hidden = !isNormalizationEnabled();
+      const collapse = popup.querySelector(".tm-volume-options-normalization-collapse");
+      if (collapse) {
+        collapse.dataset.open = enabled ? "true" : "false";
+        collapse.setAttribute("aria-hidden", enabled ? "false" : "true");
+      }
       const detailsEl = popup.querySelector("#tm-volume-options-normalization-details");
       const details = getNormalizationDetails();
       if (detailsEl) {
@@ -4162,20 +4201,34 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           }),
           el(
             "div",
-            { className: "tm-volume-options-normalization-feedback" },
-            el("p", {
-              id: "tm-volume-options-normalization-status",
-              className: "tm-volume-options-help",
-              attrs: { role: "status" },
-              textContent: getNormalizationStatus()
-            }),
-            el("p", {
-              id: "tm-volume-options-normalization-details",
-              className: "tm-volume-options-help",
-              attrs: { "aria-live": "off" },
-              textContent: detailsText,
-              hidden: !detailsText
-            })
+            {
+              className: "tm-volume-options-normalization-collapse",
+              attrs: {
+                "data-open": isNormalizationEnabled() ? "true" : "false",
+                "aria-hidden": isNormalizationEnabled() ? "false" : "true"
+              }
+            },
+            el(
+              "div",
+              { className: "tm-volume-options-normalization-collapse-inner" },
+              el(
+                "div",
+                { className: "tm-volume-options-normalization-feedback" },
+                el("p", {
+                  id: "tm-volume-options-normalization-status",
+                  className: "tm-volume-options-help",
+                  attrs: { role: "status" },
+                  textContent: getNormalizationStatus()
+                }),
+                el("p", {
+                  id: "tm-volume-options-normalization-details",
+                  className: "tm-volume-options-help",
+                  attrs: { "aria-live": "off" },
+                  textContent: detailsText,
+                  hidden: !detailsText
+                })
+              )
+            )
           ),
           el(
             "div",
