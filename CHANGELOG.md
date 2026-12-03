@@ -8,7 +8,7 @@ A polish and performance update with cross-tab settings sync, `1%` fine control,
 
 - **Cross-tab sync** — Settings changes now sync automatically across all open tabs on the same site.
 - **`1%` fine control** — Hold `Shift` while scrolling or dragging the volume slider to adjust by `1%`, regardless of your configured adjustment step.
-- **YouTube `/live` support** *(YouTube)* — Live streams opened via `/live/...` links now show the custom volume slider and **Volume Slider Options**.
+- **YouTube `/live` support** — Live streams opened via `/live/...` links now show the custom volume slider and **Volume Slider Options**.
 - **Lighter and smoother** — Lower CPU and battery usage during audio normalization, idle paused tabs, slider drags, and busy Twitch chats.
 
 ### Controls & Shortcuts
@@ -22,7 +22,7 @@ A polish and performance update with cross-tab settings sync, `1%` fine control,
 - **Refreshed menu and popups** — **Volume Slider Options** and keyboard volume popups match each site's native font with a subtle frosted glass backdrop.
 - **Smoother toggles and status card** — Toggle switches glide smoothly between on and off (respecting your system's reduced-motion setting), and the **Auto-normalize volume** status card opens and closes in a single smooth motion at full height without jumping twice as live details load or playback pauses.
 - **Live previews and status** — Dragging **On-video size** previews the expanded volume pill live, the **Audio** status dot uses distinct colors for active, waiting, warning, and unavailable states, and hovering the normalization waveform badge shows live adjusted output alongside your selected volume.
-- **Native visual polish** — Added a subtle frosted backdrop blur to the expanded pill on YouTube's modern player layout *(YouTube)*, and matched the **Volume Slider Options** icon to Twitch's native control sizing and spacing *(Twitch)*.
+- **Native visual polish** — The expanded pill uses a subtle frosted backdrop blur on YouTube's modern player layout, and the **Volume Slider Options** icon matches Twitch's native control sizing and spacing.
 
 ### Performance
 
