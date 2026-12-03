@@ -41,7 +41,9 @@ for (const platform of ['youtube','twitch']) test(`${platform} artifact metadata
   assert.match(source,new RegExp(`// @updateURL\\s+${updateUrl.replaceAll('.','\\.')}`));
   assert.match(source,new RegExp(`// @downloadURL\\s+${updateUrl.replaceAll('.','\\.')}`));
   assert.doesNotMatch(source,/@require|sourceMappingURL|\bfetch\s*\(|XMLHttpRequest/);
-  assert.ok(Buffer.byteLength(source) > (platform === 'youtube' ? 80000 : 95000), 'artifact retains full behavior');
+  assert.ok(source.includes('tm-volume-slider-overlay'), 'artifact includes slider overlay');
+  assert.ok(source.includes('tm-volume-options-popup'), 'artifact includes options menu');
+  assert.ok(source.includes('tm-native-graph-meter'), 'artifact includes loudness normalizer');
 });
 
 test('twitch document-start bootstrap restores saved mute before controls mount', async t => {

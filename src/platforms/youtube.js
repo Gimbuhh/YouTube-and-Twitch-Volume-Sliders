@@ -4,15 +4,23 @@ import { bindNativeVolumeInput } from '../shared/native-volume-input.js';
 import { createVolumeFeedback } from '../shared/volume-feedback.js';
 import { updateNormalizationIcon } from '../shared/normalization-ui.js';
 import { createOverlayUi, createVolumeOverlay } from '../shared/overlay-ui.js';
-import { createOptionsUi } from '../shared/options-ui.js';
 import { createVolumeSettings } from '../shared/settings.js';
 import { clampVolume, createMutePersistence, createVolumePersistence, snapToStep, stepVolume } from '../shared/volume.js';
-import { bindOptionsPopupKeyboard, createOptionsButtonIconSvg } from '../shared/options.js';
+import { createOptionsButtonIconSvg } from '../shared/options.js';
 import { createCleanupRegistry, createOverlayLifecycle, createVideoLocator } from '../shared/lifecycle.js';
 import { createStyleElement } from '../shared/styles.js';
 import { installOptionsStyles } from '../shared/options-styles.js';
 import { installVolumeSliderStyles } from '../shared/slider-styles.js';
 import { bindRangePointerInteraction, bindWheelVolumeStep, createVolumeControlElements, syncVolumeControl } from '../shared/slider-interactions.js';
+import {
+    createAttachObserverController,
+    createDefaultUserSettings,
+    createOptionsPopupController,
+    createPlatformStorageConfig,
+    mutationAddsVideo,
+    SHARED_DEFAULTS,
+    SHARED_IDS
+} from '../shared/platform-controller.js';
 
 export function startYouTubeVolumeSlider() {
     'use strict';
@@ -24,29 +32,21 @@ export function startYouTubeVolumeSlider() {
         storage = localStorage;
     } catch { /* settings can still work for this page session */ }
 
-    const OVERLAY_ID = 'tm-volume-slider-overlay';
-    const SLIDER_ID = 'tm-volume-slider-range';
-    const VALUE_LABEL_ID = 'tm-volume-slider-value';
-    const OPTIONS_STYLE_ID = 'tm-volume-options-style';
-    const OPTIONS_BUTTON_ID = 'tm-volume-options-button';
-    const OPTIONS_POPUP_ID = 'tm-volume-options-popup';
+    const {
+        overlayId: OVERLAY_ID,
+        sliderId: SLIDER_ID,
+        valueLabelId: VALUE_LABEL_ID,
+        optionsStyleId: OPTIONS_STYLE_ID,
+        optionsButtonId: OPTIONS_BUTTON_ID,
+        optionsPopupId: OPTIONS_POPUP_ID
+    } = SHARED_IDS;
     const OPTIONS_CLOSE_HIDE_CONTROLS_CLASS = 'tm-volume-options-close-hide-controls';
-    const STORAGE_KEY = 'tm-yt-volume';
-    const MUTE_STORAGE_KEY = 'tm-yt-muted';
-    const VOLUME_MODE_KEY = 'tm-yt-volume-slider-mode';
-    const SLIDER_LOCATION_KEY = 'tm-yt-volume-slider-location';
-    const VOLUME_STEP_KEY = 'tm-yt-volume-slider-step';
-    const LEGACY_SNAP_TO_5_KEY = 'tm-yt-volume-slider-snap-to-5';
-    const ALWAYS_EXPANDED_KEY = 'tm-yt-volume-slider-always-expanded';
-    const OVERLAY_OPACITY_IDLE_KEY = 'tm-yt-volume-slider-opacity-idle';
-    const OVERLAY_OPACITY_ACTIVE_KEY = 'tm-yt-volume-slider-opacity-active';
-    const OVERLAY_SIZE_KEY = 'tm-yt-volume-slider-size';
-    const SLIDER_THICKNESS_KEY = 'tm-yt-volume-slider-thickness';
-    const VOLUME_APPEARANCE_KEY = 'tm-yt-volume-slider-appearance';
-    const DEFAULT_OVERLAY_OPACITY_IDLE = 45;
-    const DEFAULT_OVERLAY_OPACITY_ACTIVE = 95;
-    const DEFAULT_OVERLAY_SIZE = 100;
-    const DEFAULT_SLIDER_THICKNESS = 75;
+    const {
+        volumeKey: STORAGE_KEY,
+        muteKey: MUTE_STORAGE_KEY,
+        keys: SETTINGS_KEYS,
+        legacyCleanupKeys: LEGACY_CLEANUP_KEYS
+    } = createPlatformStorageConfig('yt');
     const STORAGE_WRITE_DEBOUNCE_MS = 150;
     const VOLUME_CHANGE_EXPANDED_HOLD_MS = 1200;
     const KEYBOARD_VOLUME_STEP = 5;
@@ -63,39 +63,13 @@ export function startYouTubeVolumeSlider() {
     const VOLUME_ACCENT_MID = '#cc5555';
     const VOLUME_ARC_TRACK = 'rgba(255, 255, 255, 0.38)';
     const VOLUME_PANEL_DROP_SHADOW = 'drop-shadow(0 2px 5px rgba(0, 0, 0, 0.06))';
-    const USER_SETTINGS = {
-        // Volume slider mode: 'saved', 'off', 'on', or 'replace-native'. Default: 'saved'
-        volumeSliderMode: 'saved',
-        // Slider location: 'saved', 'controls', or 'video'. Default: 'saved'
-        sliderLocation: 'saved',
-        // Volume adjustment step: 'saved', 1, 2, 5, or 10. Default: 'saved'
-        volumeStep: 'saved',
-        // Keep the volume pill expanded: 'saved', true, or false. Default: 'saved'
-        alwaysExpanded: 'saved',
-        // On-video slider opacity when unfocused: 'saved' or 0-100 as a percentage. Default: 45
-        overlayOpacityUnfocused: 'saved',
-        // On-video slider opacity when focused/hovered: 'saved' or 0-100 as a percentage. Default: 95
-        overlayOpacityFocused: 'saved',
-        // On-video slider size: 'saved' or 100-200 as a percentage. Default: 100
-        overlaySize: 'saved',
-        // Bar thickness: 'saved' or 25-125 as a percentage of the 2.5 bar. Default: 75
-        sliderThickness: 'saved',
-        // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
-        volumeAppearance: 'saved',
-        // Loudness normalization: 'saved', true, or false. Default: off
-        normalizeVolume: 'saved',
-        // Boost quiet audio during normalization: 'saved', true, or false. Default: on
-        normalizeBoostQuiet: 'saved'
-    };
+    const USER_SETTINGS = createDefaultUserSettings();
 
     let cachedYtPlayer = null;
     const nativeVolumeOwners = new WeakSet();
     const nativeMuteOwners = new WeakSet();
     let navReattachTimer = 0;
     let navDebounceTimer = 0;
-    let attachObserver = null;
-    let attachObserverTarget = null;
-    let attachBootstrapObserver = null;
     let playerControlsObserver = null;
     let playerControlsObserverTarget = null;
     let activeOverlayLayoutHandler = null;
@@ -107,23 +81,55 @@ export function startYouTubeVolumeSlider() {
     // Overlay + Options State
     // -------------------------------
 
-    const { isNormalizationEnabled, setNormalizationEnabled, isNormalizationBoostEnabled, setNormalizationBoostEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginSizeSliderPreview, endSizeSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
-        document, window, storage, userSettings: USER_SETTINGS, overlayId: OVERLAY_ID,
-        keys: { normalization: 'tm-yt-volume-slider-normalization', normalizationBoost: 'tm-yt-volume-slider-normalization-boost', mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
-        legacyCleanupKeys: ['tm-yt-overlay-enabled', 'tm-yt-volume-slider-replace-placement'],
-        defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
-        onPlacementChanged: () => { attachSliderIfPossible(); applyNativeVolumeVisibility(); },
+    const settings = createVolumeSettings({
+        document,
+        window,
+        storage,
+        userSettings: USER_SETTINGS,
+        overlayId: OVERLAY_ID,
+        keys: SETTINGS_KEYS,
+        legacyCleanupKeys: LEGACY_CLEANUP_KEYS,
+        defaults: SHARED_DEFAULTS,
+        onPlacementChanged: () => {
+            attachSliderIfPossible();
+            applyNativeVolumeVisibility();
+        },
         onNormalizationChanged: () => syncNormalization(),
-        onModeChanged: (mode) => { if (mode === 'off') removeOverlay(); else attachSliderIfPossible(); applyNativeVolumeVisibility(); injectVolumeOptionsButton(); refreshOptionsPopupState(); updateOptionsButtonState(); syncNormalization(); },
-        onExternalChange: () => { refreshOptionsPopupState(); updateOptionsButtonState(); },
+        onModeChanged: (mode) => {
+            if (mode === 'off') removeOverlay();
+            else attachSliderIfPossible();
+            applyNativeVolumeVisibility();
+            injectVolumeOptionsButton();
+            refreshOptionsPopupState();
+            updateOptionsButtonState();
+            syncNormalization();
+        },
+        onExternalChange: () => {
+            refreshOptionsPopupState();
+            updateOptionsButtonState();
+        },
         clearExpandedHold: (overlay) => clearExpandedHold(overlay),
         setOverlayExpanded: (overlay, expanded, force, options) => setOverlayExpanded(overlay, expanded, force, options),
-        collapseOverlayIfIdle: overlay => collapseOverlayIfIdle(overlay),
+        collapseOverlayIfIdle: (overlay) => collapseOverlayIfIdle(overlay),
         ensureOverlay: () => {
             attachSliderIfPossible();
             return document.getElementById(OVERLAY_ID);
         }
     });
+    const {
+        isNormalizationEnabled,
+        isNormalizationBoostEnabled,
+        getVolumeSliderMode,
+        isSliderOnVideo,
+        updateOverlayAppearance,
+        getVolumeStep,
+        isAlwaysExpandedEnabled,
+        updateSliderThickness,
+        isOverlayInteractionFocused,
+        updateOverlayOpacity,
+        isOverlayEnabled,
+        isNativeVolumeReplacementEnabled
+    } = settings;
     const normalizer = createVolumeNormalizer({
         window, getVolume: getRawVolume, setVolume: setRawVolume, isMuted,
         onStatusChanged: () => { syncNormalizationStatus(getOptionsPopup()); syncNormalizationIcon(); }
@@ -500,88 +506,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
     // Volume Options popup (advanced settings)
     // -------------------------------------
 
-    let optionsPopupOutsideHandler = null;
-    let optionsPopupKeyboardCleanup = null;
-    let optionsPopupRepositionHandler = null;
     let optionsCloseHideControlsHandler = null;
-    let optionsPopupOpener = null;
-
-    function getOptionsPopup() {
-        return document.getElementById(OPTIONS_POPUP_ID);
-    }
-
-    function isOptionsPopupOpen() {
-        const popup = getOptionsPopup();
-        return !!popup && !popup.hasAttribute('hidden');
-    }
-
-    const { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview } = createOptionsUi({
-        document, optionsPopupId: OPTIONS_POPUP_ID, refreshOptionsPopupState,
-        getVolumeSliderMode, setVolumeSliderMode,
-        getVolumeAppearance, setVolumeAppearance,
-        isNormalizationEnabled, setNormalizationEnabled,
-        isNormalizationBoostEnabled, setNormalizationBoostEnabled,
-        getNormalizationStatus: () => normalizer.getStatus(),
-        getNormalizationDetails: () => normalizer.getDetails(),
-        getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled,
-        isSliderOnVideo, setSliderLocation, getSavedOverlayOpacityPercent,
-        setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent,
-        getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent,
-        getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent,
-        beginThicknessSliderPreview, endThicknessSliderPreview,
-        beginSizeSliderPreview, endSizeSliderPreview,
-        beginOpacitySliderPreview, endOpacitySliderPreview
-    });
-
-    function refreshOptionsPopupState() {
-        syncOptionsPopupState(getOptionsPopup());
-    }
-
-    function ensureOptionsPopup() {
-        const player = getPlayerContainer();
-        if (!player) return null;
-
-        let popup = getOptionsPopup();
-        if (!popup || !popup.isConnected) {
-            closeVolumeOptionsPopup();
-            popup?.remove();
-            popup = buildOptionsPopup();
-            ensurePlayerPositioning(player);
-            player.appendChild(popup);
-        }
-        return popup;
-    }
-
-    function positionOptionsPopup(popup, resetScroll = false) {
-        const btn = document.getElementById(OPTIONS_BUTTON_ID);
-        const player = getPlayerContainer();
-        if (!btn || !player || !popup) return;
-        const playerRect = player.getBoundingClientRect();
-        const btnRect = btn.getBoundingClientRect();
-        // YouTube can retain hidden progress bars before the active controls.
-        const barRect = Array.from(player.querySelectorAll('.ytp-progress-bar-padding'))
-            .map((bar) => (bar.closest('.ytp-progress-bar') || bar.parentElement)?.getBoundingClientRect())
-            .find((rect) => rect && rect.width > 0 && rect.height > 0);
-        const bottomPx = barRect
-            ? playerRect.bottom - barRect.top + 8
-            : playerRect.bottom - btnRect.top + 8;
-
-        popup.style.right = `${Math.max(8, playerRect.right - btnRect.right)}px`;
-        popup.style.bottom = `${Math.max(8, bottomPx)}px`;
-        popup.style.left = 'auto';
-        popup.style.top = 'auto';
-
-        const margin = 8;
-        // Scrolling must not change the player's menu height or its anchor.
-        const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-        const playerHeight = playerRect.height - Math.max(margin, bottomPx) - margin;
-        popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(playerHeight, viewportHeight - margin * 2)))}px`;
-
-        const body = popup.querySelector('.tm-volume-options-body');
-        if (!body) return;
-        if (resetScroll) body.scrollTop = 0;
-        else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
-    }
 
     function keepYouTubeControlsVisible() {
         const player = getPlayerContainer();
@@ -636,90 +561,61 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         );
     }
 
-    function startOptionsControlsHold() {
-        keepYouTubeControlsVisible();
-        ensurePlayerControlsObserver();
-    }
-
-    function stopOptionsControlsHold() {
-        releaseYouTubeControlsVisibility();
-    }
-
-    function openVolumeOptionsPopup() {
-        ensureOptionsStyles();
-        const popup = ensureOptionsPopup();
-        if (!popup) return;
-
-        closeYouTubeSettingsPopupIfOpen();
-
-        optionsPopupOpener = document.activeElement;
-        refreshOptionsPopupState();
-        popup.removeAttribute('hidden');
-        positionOptionsPopup(popup, true);
-        getPlayerContainer()?.classList?.add('tm-volume-options-open');
-        startOptionsControlsHold();
-        document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute('aria-expanded', 'true');
-        popup.focus({ preventScroll: true });
-
-        if (!optionsPopupOutsideHandler) {
-            optionsPopupOutsideHandler = (event) => {
-                const btn = document.getElementById(OPTIONS_BUTTON_ID);
-                if (popup.contains(event.target) || btn?.contains(event.target)) return;
-                if (event.target?.closest?.('.ytp-settings-button')) {
-                    window.setTimeout(() => closeVolumeOptionsPopup(), 0);
-                    return;
-                }
-                const clickedOutsidePlayer = !getPlayerContainer()?.contains?.(event.target);
-                const clickedVideoSurface = isYouTubeVideoSurfaceClick(event);
-                closeVolumeOptionsPopup();
-                if (clickedOutsidePlayer) hideControlsUntilPlayerPointerReturn();
-                if (clickedVideoSurface) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                }
-            };
-            document.addEventListener('click', optionsPopupOutsideHandler, true);
+    const {
+        getOptionsPopup,
+        isOptionsPopupOpen,
+        refreshOptionsPopupState,
+        syncNormalizationStatus,
+        stopOptionsPreview,
+        closeVolumeOptionsPopup,
+        toggleVolumeOptionsPopup
+    } = createOptionsPopupController({
+        document,
+        window,
+        optionsButtonId: OPTIONS_BUTTON_ID,
+        optionsPopupId: OPTIONS_POPUP_ID,
+        ensureOptionsStyles,
+        ensurePlayerPositioning,
+        getHost: () => getPlayerContainer(),
+        getAnchorBottomPx: (playerRect, btnRect, player) => {
+            // YouTube can retain hidden progress bars before the active controls.
+            const barRect = Array.from(player.querySelectorAll('.ytp-progress-bar-padding'))
+                .map((bar) => (bar.closest('.ytp-progress-bar') || bar.parentElement)?.getBoundingClientRect())
+                .find((rect) => rect && rect.width > 0 && rect.height > 0);
+            return barRect
+                ? playerRect.bottom - barRect.top + 8
+                : playerRect.bottom - btnRect.top + 8;
+        },
+        beforeOpen: () => closeYouTubeSettingsPopupIfOpen(),
+        onOpen: () => {
+            getPlayerContainer()?.classList?.add('tm-volume-options-open');
+            keepYouTubeControlsVisible();
+            ensurePlayerControlsObserver();
+        },
+        onClose: () => {
+            getPlayerContainer()?.classList?.remove('tm-volume-options-open');
+            releaseYouTubeControlsVisibility();
+        },
+        onOutsideClick: (event, closePopup) => {
+            if (event.target?.closest?.('.ytp-settings-button')) {
+                window.setTimeout(() => closePopup(), 0);
+                return;
+            }
+            const clickedOutsidePlayer = !getPlayerContainer()?.contains?.(event.target);
+            const clickedVideoSurface = isYouTubeVideoSurfaceClick(event);
+            closePopup();
+            if (clickedOutsidePlayer) hideControlsUntilPlayerPointerReturn();
+            if (clickedVideoSurface) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        },
+        optionsUiConfig: {
+            ...settings,
+            getNormalizationStatus: () => normalizer.getStatus(),
+            getNormalizationDetails: () => normalizer.getDetails()
         }
-        if (!optionsPopupKeyboardCleanup) {
-            optionsPopupKeyboardCleanup = bindOptionsPopupKeyboard({ document, popup, closePopup: closeVolumeOptionsPopup });
-        }
-        if (!optionsPopupRepositionHandler) {
-            optionsPopupRepositionHandler = () => positionOptionsPopup(popup);
-            window.addEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.addEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.addEventListener('scroll', optionsPopupRepositionHandler, true);
-        }
-    }
-
-    function closeVolumeOptionsPopup(restoreFocus = false) {
-        stopOptionsPreview();
-        const popup = getOptionsPopup();
-        if (popup) {
-            if (popup.contains(document.activeElement)) document.activeElement.blur();
-            popup.setAttribute('hidden', '');
-        }
-        getPlayerContainer()?.classList?.remove('tm-volume-options-open');
-        stopOptionsControlsHold();
-        document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute('aria-expanded', 'false');
-
-        if (optionsPopupOutsideHandler) {
-            document.removeEventListener('click', optionsPopupOutsideHandler, true);
-            optionsPopupOutsideHandler = null;
-        }
-        optionsPopupKeyboardCleanup?.();
-        optionsPopupKeyboardCleanup = null;
-        if (optionsPopupRepositionHandler) {
-            window.removeEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.removeEventListener('resize', optionsPopupRepositionHandler, true);
-            window.visualViewport?.removeEventListener('scroll', optionsPopupRepositionHandler, true);
-            optionsPopupRepositionHandler = null;
-        }
-        if (restoreFocus) {
-            const fallback = document.getElementById(OPTIONS_BUTTON_ID);
-            (optionsPopupOpener?.isConnected ? optionsPopupOpener : fallback)?.focus();
-        }
-        optionsPopupOpener = null;
-    }
+    });
 
     function disconnectPlayerControlsObserver() {
         playerControlsObserver?.disconnect();
@@ -749,14 +645,6 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         playerControlsObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
     }
 
-    function toggleVolumeOptionsPopup() {
-        if (isOptionsPopupOpen()) {
-            closeVolumeOptionsPopup();
-        } else {
-            openVolumeOptionsPopup();
-        }
-    }
-
     function createOverlay(video, player, controlsHost) {
         // Prevent duplicates
         const existing = document.getElementById(OVERLAY_ID);
@@ -768,7 +656,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
 
         const overlay = createVolumeOverlay({ document, overlayId: OVERLAY_ID });
         const cleanupRegistry = createCleanupRegistry();
-        const keyboardFeedback = createVolumeFeedback({ window, player });
+        const keyboardFeedback = createVolumeFeedback({ window, player, platform: 'youtube' });
         cleanupRegistry.add(() => keyboardFeedback.dispose());
 
         let hasPointerIntent = false;
@@ -873,7 +761,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         });
 
         slider.addEventListener('change', () => {
-            applySliderValue(readSteppedSliderValue(slider));
+            applySliderValue(rangePointer.readCommittedValue());
             cancelScheduledSaveVolume();
             saveVolume(Number(slider.value) || 0);
         });
@@ -1068,12 +956,6 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
             document.getElementById('primary');
     }
 
-    function mutationAddsVideo(mutations) {
-        return mutations.some((mutation) => [...mutation.addedNodes].some((node) =>
-            node.nodeName === 'VIDEO' || !!node.querySelector?.('video')
-        ));
-    }
-
     let lastAttach = 0;
     const ATTACH_COOLDOWN_MS = 1000;
     let attachQueued = false;
@@ -1136,56 +1018,27 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         });
     }
 
+    const attachObserverController = createAttachObserverController({
+        document,
+        window,
+        getRoot: getAttachObserverRoot,
+        onMutations: handleAttachObserverMutations,
+        onRootAttached: () => injectVolumeOptionsButton(),
+        onBootstrapReady: () => attachSliderIfPossible(),
+        attemptAttach: attachSliderIfPossible,
+        maxAttempts: INITIAL_ATTACH_MAX_ATTEMPTS,
+        retryMs: INITIAL_ATTACH_RETRY_MS
+    });
+
     function disconnectAttachObserver() {
         if (trailingAttachTimer) {
             window.clearTimeout(trailingAttachTimer);
             trailingAttachTimer = 0;
         }
-        attachObserver?.disconnect();
-        attachObserver = null;
-        attachObserverTarget = null;
-        attachBootstrapObserver?.disconnect();
-        attachBootstrapObserver = null;
+        attachObserverController.disconnectAttachObserver();
     }
 
-    function ensureAttachObserver() {
-        if (!window.MutationObserver) return;
-        const root = getAttachObserverRoot();
-        if (!root) return;
-
-        attachBootstrapObserver?.disconnect();
-        attachBootstrapObserver = null;
-
-        if (attachObserverTarget === root) return;
-        attachObserver?.disconnect();
-        attachObserverTarget = root;
-        attachObserver = new MutationObserver(handleAttachObserverMutations);
-        attachObserver.observe(root, { childList: true, subtree: true });
-        injectVolumeOptionsButton();
-    }
-
-    function setupAttachObserver() {
-        if (!window.MutationObserver) return;
-        ensureAttachObserver();
-        if (attachObserverTarget || attachBootstrapObserver) return;
-
-        const bootstrapRoot = document.body || document.documentElement;
-        if (!bootstrapRoot) return;
-        attachBootstrapObserver = new MutationObserver(() => {
-            if (!getAttachObserverRoot()) return;
-            ensureAttachObserver();
-            attachSliderIfPossible();
-        });
-        attachBootstrapObserver.observe(bootstrapRoot, { childList: true, subtree: true });
-    }
-
-    function setupInitialAttempts() {
-        const attemptAttach = (attempt) => {
-            if (attachSliderIfPossible() || attempt >= INITIAL_ATTACH_MAX_ATTEMPTS) return;
-            window.setTimeout(() => attemptAttach(attempt + 1), INITIAL_ATTACH_RETRY_MS);
-        };
-        attemptAttach(0);
-    }
+    const { ensureAttachObserver, setupAttachObserver, setupInitialAttempts } = attachObserverController;
 
     function setupYtNavigationHandler() {
         if (window.__tmYtVolumeNavBound) return;

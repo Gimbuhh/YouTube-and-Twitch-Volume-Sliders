@@ -3,8 +3,13 @@ import { createSpeakerIconGroup, getSpeakerIconMode } from './speaker-icon.js';
 
 // Own the whole display: host artwork and animations can reflect corrected
 // output or stale player state instead of the user's selected listening level.
-export function createVolumeFeedback({ window, player }) {
+export function createVolumeFeedback({ window, player, platform } = {}) {
   const document = player.ownerDocument;
+  const fontFamily = platform === 'twitch'
+    ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)'
+    : platform === 'youtube'
+      ? '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif'
+      : 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
   let popup = null;
   let timer = 0;
   const clear = () => {
@@ -38,10 +43,12 @@ export function createVolumeFeedback({ window, player }) {
         boxSizing: 'border-box',
         maxWidth: 'calc(100% - 24px)',
         padding: '8px 12px',
-        borderRadius: '6px',
-        background: 'rgba(0,0,0,.7)',
+        borderRadius: '8px',
+        background: 'rgba(0, 0, 0, 0.72)',
+        backdropFilter: 'blur(8px)',
+        WebkitBackdropFilter: 'blur(8px)',
         color: '#fff',
-        font: '600 20px/1.2 Arial,Helvetica,sans-serif',
+        font: `600 20px/1.2 ${fontFamily}`,
         fontVariantNumeric: 'tabular-nums',
         whiteSpace: 'nowrap',
         pointerEvents: 'none',

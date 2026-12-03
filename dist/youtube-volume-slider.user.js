@@ -969,14 +969,65 @@
   }
 
   // src/shared/normalization-playback.js
+  var registeredWorkletModules = /* @__PURE__ */ new WeakMap();
+  function ensureMeterWorkletModule(window2, context) {
+    let pending = registeredWorkletModules.get(context);
+    if (pending) return pending;
+    const code = `const createLufsMeter=${createLufsMeter.toString()};
+registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.meter = createLufsMeter(sampleRate);
+    this.send = frame => {
+      this.port.postMessage(frame);
+      if (frame.rawPower >= 1e-9 && frame.power >= 1e-9) this.measured = true;
+    };
+    this.short = power => {
+      if (!this.measured) this.port.postMessage({ attackPower: power });
+    };
+    this.port.onmessage = () => { this.stopped = true; };
+  }
+  process(inputs) {
+    if (this.stopped) return false;
+    try {
+      this.meter.process(inputs[0] || [], this.send, this.measured ? undefined : this.short);
+      return true;
+    } catch (error) {
+      this.port.postMessage({ failed: true, message: error.message });
+      return false;
+    }
+  }
+});`;
+    const url = window2.URL.createObjectURL(new window2.Blob([code], { type: "application/javascript" }));
+    pending = Promise.resolve().then(() => context.audioWorklet.addModule(url)).catch((error) => {
+      if (registeredWorkletModules.get(context) === pending) {
+        registeredWorkletModules.delete(context);
+      }
+      throw error;
+    }).finally(() => {
+      window2.URL.revokeObjectURL(url);
+    });
+    registeredWorkletModules.set(context, pending);
+    return pending;
+  }
   function createAudiblePlayback({ window: window2, video, selected, boostQuiet = true, onMetrics, onFailure }) {
     const output = acquireMediaOutput(window2, video, {
       onPause: () => owned.setState({ selected, muted: video.muted, paused: true })
-    }), { context } = output;
+    });
+    const { context } = output;
     let gate, graph, disposal, analysis, silenced;
     const programme = createProgrammeState(selected, void 0, boostQuiet);
-    let stopped = false, connected = false, node = null, reader = null, muted = true, paused = video.paused;
-    let meterBackend = "starting", rate = 0, samples = 0, hasFrame = false, lastReport = -Infinity;
+    let stopped = false;
+    let connected = false;
+    let node = null;
+    let reader = null;
+    let muted = true;
+    let paused = video.paused;
+    let meterBackend = "starting";
+    let rate = 0;
+    let samples = 0;
+    let hasFrame = false;
+    let lastReport = -Infinity;
     function updateGain() {
       graph?.setGain(programme.getProgrammeGain());
     }
@@ -1105,7 +1156,9 @@
       reader = new window2.MediaStreamTrackProcessor({ track, maxBufferSize: 8 }).readable.getReader();
       meterBackend = "native frames";
       (async () => {
-        let meter, planes = [], input = [];
+        let meter;
+        let planes = [];
+        let input = [];
         try {
           while (!stopped) {
             const { value: data, done } = await reader.read();
@@ -1121,7 +1174,9 @@
                 planes = Array.from({ length: data.numberOfChannels }, () => new Float32Array(count));
                 input = planes.length === 1 ? [planes[0], planes[0]] : planes.length === 2 ? planes : Array.from({ length: 2 }, () => new Float32Array(count));
               }
-              for (let channel = 0; channel < planes.length; channel++) data.copyTo(planes[channel], { planeIndex: channel, format: "f32-planar" });
+              for (let channel = 0; channel < planes.length; channel++) {
+                data.copyTo(planes[channel], { planeIndex: channel, format: "f32-planar" });
+              }
               const channels = planes.length;
               if (channels > 2) {
                 for (let i = 0; i < count; i++) {
@@ -1144,39 +1199,31 @@
       })();
     }
     async function workletAnalysis() {
-      if (!context.audioWorklet || !window2.AudioWorkletNode) throw new Error("No supported audio analysis input");
-      const code = `const createLufsMeter=${createLufsMeter.toString()};
-registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
- constructor(){super();this.meter=createLufsMeter(sampleRate);this.send=frame=>{this.port.postMessage(frame);if(frame.rawPower>=1e-9&&frame.power>=1e-9)this.measured=true};this.short=power=>{if(!this.measured)this.port.postMessage({attackPower:power})};this.port.onmessage=()=>{this.stopped=true}}
- process(inputs){if(this.stopped)return false;try{this.meter.process(inputs[0]||[],this.send,this.measured?undefined:this.short);return true}catch(error){this.port.postMessage({failed:true,message:error.message});return false}}
-});`;
-      const url = window2.URL.createObjectURL(new window2.Blob([code], { type: "application/javascript" }));
-      try {
-        await context.audioWorklet.addModule(url);
-        if (stopped) return;
-        node = new window2.AudioWorkletNode(context, "tm-native-graph-meter", {
-          numberOfInputs: 1,
-          numberOfOutputs: 0,
-          channelCount: 2,
-          channelCountMode: "explicit",
-          channelInterpretation: "speakers"
-        });
-        meterBackend = "audio worklet";
-        rate = context.sampleRate;
-        node.port.onmessage = ({ data }) => {
-          if (stopped || paused) return;
-          if (data.failed) fail(new Error(data.message));
-          else if (data.attackPower != null) short(data.attackPower);
-          else {
-            samples += Math.round(data.duration * rate);
-            frame(data);
-          }
-        };
-        node.onprocessorerror = () => fail(new Error("Audio analysis failed"));
-        output.source.connect(node);
-      } finally {
-        window2.URL.revokeObjectURL(url);
+      if (!context.audioWorklet || !window2.AudioWorkletNode) {
+        throw new Error("No supported audio analysis input");
       }
+      await ensureMeterWorkletModule(window2, context);
+      if (stopped) return;
+      node = new window2.AudioWorkletNode(context, "tm-native-graph-meter", {
+        numberOfInputs: 1,
+        numberOfOutputs: 0,
+        channelCount: 2,
+        channelCountMode: "explicit",
+        channelInterpretation: "speakers"
+      });
+      meterBackend = "audio worklet";
+      rate = context.sampleRate;
+      node.port.onmessage = ({ data }) => {
+        if (stopped || paused) return;
+        if (data.failed) fail(new Error(data.message));
+        else if (data.attackPower != null) short(data.attackPower);
+        else {
+          samples += Math.round(data.duration * rate);
+          frame(data);
+        }
+      };
+      node.onprocessorerror = () => fail(new Error("Audio analysis failed"));
+      output.source.connect(node);
     }
     owned.ready = (async () => {
       await owned.resume();
@@ -1628,8 +1675,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }
 
   // src/shared/volume-feedback.js
-  function createVolumeFeedback({ window: window2, player }) {
+  function createVolumeFeedback({ window: window2, player, platform } = {}) {
     const document2 = player.ownerDocument;
+    const fontFamily = platform === "twitch" ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)' : platform === "youtube" ? '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif' : 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
     let popup = null;
     let timer = 0;
     const clear = () => {
@@ -1663,10 +1711,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           boxSizing: "border-box",
           maxWidth: "calc(100% - 24px)",
           padding: "8px 12px",
-          borderRadius: "6px",
-          background: "rgba(0,0,0,.7)",
+          borderRadius: "8px",
+          background: "rgba(0, 0, 0, 0.72)",
+          backdropFilter: "blur(8px)",
+          WebkitBackdropFilter: "blur(8px)",
           color: "#fff",
-          font: "600 20px/1.2 Arial,Helvetica,sans-serif",
+          font: `600 20px/1.2 ${fontFamily}`,
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
           pointerEvents: "none",
@@ -1976,7 +2026,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       overlay.classList.toggle("tm-collapsed", !expanded);
       Object.assign(overlay.style, pillStyle, {
         width: expanded ? "var(--tm-pill-expanded-width)" : "40px",
-        padding: expanded ? "0 12px 0 0" : "0"
+        padding: "0"
       });
       updateOverlayOpacity(overlay);
     }
@@ -2194,6 +2244,1908 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       return svg;
     }
     return { updateSliderBar, updateVolumeIndicator, setOverlayExpanded, shouldKeepOverlayExpanded, clearExpandedHold, collapseOverlayIfIdle, markVolumeChangedWhileExpanded, makeVolumeIndicatorSvg, populateSliderTicks };
+  }
+
+  // src/shared/settings.js
+  var MODES = ["off", "on", "replace-native"];
+  var LOCATIONS = ["controls", "video"];
+  var APPEARANCES = ["new", "classic"];
+  function normalizeChoice(value, choices) {
+    return choices.includes(value) ? value : null;
+  }
+  function normalizeBooleanSetting(value) {
+    if (value === true || value === "true") return true;
+    if (value === false || value === "false") return false;
+    return null;
+  }
+  function normalizeVolumeSliderMode(mode) {
+    return normalizeChoice(mode, MODES);
+  }
+  function normalizeSliderLocation(location) {
+    return normalizeChoice(location, LOCATIONS);
+  }
+  function normalizeVolumeAppearance(appearance) {
+    return normalizeChoice(appearance, APPEARANCES);
+  }
+  function normalizeClampedPercent(value, min, max, fallback) {
+    if (value === null || value === void 0 || value === "") return fallback;
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.min(max, Math.max(min, number));
+  }
+  function normalizeOpacityPercent(value, fallback) {
+    return normalizeClampedPercent(value, 0, 100, fallback);
+  }
+  function normalizeOverlaySizePercent(value, fallback) {
+    return normalizeClampedPercent(value, 100, 200, fallback);
+  }
+  function normalizeSliderThicknessPercent(value, fallback) {
+    return normalizeClampedPercent(value, 25, 125, fallback);
+  }
+  function createVolumeSettings({
+    document: document2,
+    window: hostWindow = document2?.defaultView,
+    storage,
+    userSettings,
+    keys,
+    legacyCleanupKeys = [],
+    defaults,
+    overlayId,
+    onPlacementChanged,
+    onModeChanged,
+    onNormalizationChanged = () => {
+    },
+    onExternalChange = () => {
+    },
+    clearExpandedHold,
+    setOverlayExpanded,
+    collapseOverlayIfIdle,
+    ensureOverlay
+  }) {
+    const sessionValues = /* @__PURE__ */ new Map();
+    const pendingSizeFrames = /* @__PURE__ */ new WeakSet();
+    for (const legacyKey of legacyCleanupKeys) {
+      try {
+        storage?.removeItem?.(legacyKey);
+      } catch {
+      }
+    }
+    const read = (key) => {
+      const cached = sessionValues.get(key);
+      if (cached?.unsaved) {
+        return cached.value;
+      }
+      try {
+        const value = storage.getItem(key);
+        sessionValues.set(key, { value, unsaved: false });
+        return value;
+      } catch {
+        return cached?.value ?? null;
+      }
+    };
+    const write = (key, value) => {
+      const cached = { value, unsaved: true };
+      sessionValues.set(key, cached);
+      try {
+        if (value === null) {
+          storage.removeItem(key);
+        } else {
+          storage.setItem(key, value);
+        }
+        cached.unsaved = false;
+      } catch {
+      }
+    };
+    const remove = (key) => write(key, null);
+    const getOverlay = () => ensureOverlay?.() || document2.getElementById(overlayId);
+    function getSavedVolumeSliderMode() {
+      return normalizeVolumeSliderMode(read(keys.mode)) || "on";
+    }
+    function getVolumeSliderMode() {
+      return normalizeVolumeSliderMode(userSettings.volumeSliderMode) || getSavedVolumeSliderMode();
+    }
+    function getSliderLocation() {
+      return normalizeSliderLocation(userSettings.sliderLocation) || normalizeSliderLocation(read(keys.location)) || "controls";
+    }
+    const isSliderOnVideo = () => getSliderLocation() === "video";
+    function getVolumeAppearance() {
+      return normalizeVolumeAppearance(userSettings.volumeAppearance) || normalizeVolumeAppearance(read(keys.appearance)) || "new";
+    }
+    function updateOverlayAppearance(overlay) {
+      if (!overlay) return;
+      const appearance = getVolumeAppearance();
+      const classic = appearance === "classic";
+      overlay.dataset.tmAppearance = appearance;
+      overlay.classList.toggle("tm-volume-appearance-classic", classic);
+      overlay.classList.toggle("tm-volume-appearance-new", !classic);
+      const topRow = overlay.querySelector?.(".tm-volume-top-row");
+      if (topRow) topRow.style.width = classic ? "96px" : "50px";
+      const arcTrack = overlay.querySelector?.(".tm-volume-arc-track");
+      if (arcTrack) {
+        arcTrack.setAttribute("r", classic ? "13" : "14.5");
+        arcTrack.setAttribute("stroke-width", classic ? "4" : "3");
+        if (classic) {
+          arcTrack.setAttribute("stroke-dasharray", "100 100");
+          arcTrack.setAttribute("pathLength", "100");
+        } else {
+          arcTrack.removeAttribute("stroke-dasharray");
+          arcTrack.removeAttribute("pathLength");
+        }
+      }
+      const arc = overlay.querySelector?.(".tm-volume-arc");
+      if (arc) {
+        arc.setAttribute("r", classic ? "13" : "14.5");
+        arc.setAttribute("stroke-width", classic ? "4" : "3");
+      }
+      const label = overlay.querySelector?.("#tm-volume-slider-value");
+      if (!label) return;
+      Object.assign(label.style, classic ? {
+        left: "36px",
+        top: "50%",
+        width: "58px",
+        height: "auto",
+        overflow: "visible",
+        clipPath: "none",
+        transform: "translateY(-50%)",
+        whiteSpace: "nowrap"
+      } : {
+        left: "0",
+        top: "0",
+        width: "1px",
+        height: "1px",
+        overflow: "hidden",
+        clipPath: "inset(50%)",
+        transform: "none",
+        whiteSpace: "nowrap"
+      });
+    }
+    function setVolumeAppearance(appearance) {
+      write(keys.appearance, normalizeVolumeAppearance(appearance) || "new");
+      updateOverlayAppearance(getOverlay());
+    }
+    function setSliderLocation(location) {
+      write(keys.location, normalizeSliderLocation(location) || "controls");
+      onPlacementChanged();
+    }
+    function getSavedVolumeStep() {
+      const savedStep = normalizeVolumeStep(read(keys.step));
+      if (savedStep) return savedStep;
+      return normalizeBooleanSetting(read(keys.legacySnap)) === true ? 5 : 1;
+    }
+    function getVolumeStep() {
+      const override = normalizeVolumeStep(userSettings.volumeStep);
+      if (override) return override;
+      const legacyOverride = normalizeBooleanSetting(userSettings.snapToFive);
+      if (legacyOverride !== null) return legacyOverride ? 5 : 1;
+      return getSavedVolumeStep();
+    }
+    function updateVolumeStepUi(overlay) {
+      if (!overlay) return;
+      const step = getVolumeStep();
+      const slider = overlay.querySelector?.("#tm-volume-slider-range");
+      if (slider) {
+        slider.dataset.tmVolumeStep = String(step);
+      }
+      overlay.querySelector?.(".tm-slider-ticks")?._tmSliderTicksPopulate?.();
+    }
+    function setVolumeStep(step) {
+      write(keys.step, String(normalizeVolumeStep(step) || 1));
+      if (keys.legacySnap) remove(keys.legacySnap);
+      updateVolumeStepUi(getOverlay());
+    }
+    function isNormalizationEnabled() {
+      return normalizeBooleanSetting(userSettings.normalizeVolume) ?? read(keys.normalization) === "true";
+    }
+    function setNormalizationEnabled(enabled) {
+      write(keys.normalization, enabled ? "true" : "false");
+      onNormalizationChanged();
+    }
+    function isNormalizationBoostEnabled() {
+      const override = normalizeBooleanSetting(userSettings.normalizeBoostQuiet);
+      if (override !== null) return override;
+      if (!keys.normalizationBoost) return true;
+      const saved = normalizeBooleanSetting(read(keys.normalizationBoost));
+      return saved ?? true;
+    }
+    function setNormalizationBoostEnabled(enabled) {
+      if (keys.normalizationBoost) write(keys.normalizationBoost, enabled ? "true" : "false");
+      onNormalizationChanged();
+    }
+    function isAlwaysExpandedEnabled() {
+      const override = normalizeBooleanSetting(userSettings.alwaysExpanded);
+      return override ?? read(keys.expanded) === "true";
+    }
+    function setAlwaysExpandedEnabled(enabled) {
+      write(keys.expanded, enabled ? "true" : "false");
+      const overlay = getOverlay();
+      if (!overlay) return;
+      clearExpandedHold(overlay);
+      if (enabled) setOverlayExpanded(overlay, true);
+      else collapseOverlayIfIdle(overlay);
+    }
+    function getSavedOverlayOpacityPercent(focused) {
+      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
+      const setting = focused ? userSettings.overlayOpacityFocused : userSettings.overlayOpacityUnfocused;
+      if (setting !== "saved") return normalizeOpacityPercent(setting, fallback);
+      return normalizeOpacityPercent(read(focused ? keys.activeOpacity : keys.idleOpacity), fallback);
+    }
+    function updateOverlayOpacity(overlay) {
+      if (!overlay) return;
+      overlay.style.opacity = isSliderOnVideo() ? String(getSavedOverlayOpacityPercent(isOverlayInteractionFocused(overlay)) / 100) : "1";
+      updateOverlaySize(overlay);
+    }
+    function setSavedOverlayOpacityPercent(focused, value) {
+      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
+      write(focused ? keys.activeOpacity : keys.idleOpacity, String(normalizeOpacityPercent(value, fallback)));
+      updateOverlayOpacity(getOverlay());
+    }
+    function resetSavedOverlayOpacityPercent(focused) {
+      remove(focused ? keys.activeOpacity : keys.idleOpacity);
+      updateOverlayOpacity(getOverlay());
+    }
+    function getSavedOverlaySizePercent() {
+      if (userSettings.overlaySize !== "saved") {
+        return normalizeOverlaySizePercent(userSettings.overlaySize, defaults.overlaySize);
+      }
+      return normalizeOverlaySizePercent(read(keys.overlaySize), defaults.overlaySize);
+    }
+    function updateOverlaySize(overlay) {
+      if (!overlay) return;
+      const scale = isSliderOnVideo() ? getSavedOverlaySizePercent() / 100 : 1;
+      overlay.style.setProperty("--tm-overlay-scale", String(scale));
+      syncOverlayTicks(overlay);
+      const view = overlay.ownerDocument?.defaultView;
+      if (view?.requestAnimationFrame && !pendingSizeFrames.has(overlay)) {
+        pendingSizeFrames.add(overlay);
+        view.requestAnimationFrame(() => {
+          pendingSizeFrames.delete(overlay);
+          if (overlay.isConnected) syncOverlayTicks(overlay);
+        });
+      }
+    }
+    function syncOverlayTicks(overlay) {
+      overlay?.querySelector?.(".tm-slider-ticks")?._tmSliderTicksSync?.();
+    }
+    function setSavedOverlaySizePercent(value) {
+      write(keys.overlaySize, String(normalizeOverlaySizePercent(value, defaults.overlaySize)));
+      updateOverlaySize(getOverlay());
+    }
+    function resetSavedOverlaySizePercent() {
+      remove(keys.overlaySize);
+      updateOverlaySize(getOverlay());
+    }
+    function getSavedSliderThicknessPercent() {
+      if (userSettings.sliderThickness !== "saved") {
+        return normalizeSliderThicknessPercent(userSettings.sliderThickness, defaults.sliderThickness);
+      }
+      return normalizeSliderThicknessPercent(read(keys.sliderThickness), defaults.sliderThickness);
+    }
+    function updateSliderThickness(overlay) {
+      if (!overlay) return;
+      const pct = getSavedSliderThicknessPercent();
+      const trackPx = pct * 0.11;
+      const thumbPx = Math.min(28, Math.max(14, trackPx * 2));
+      const thickness = `${trackPx.toFixed(2)}px`;
+      const thumbSize = `${thumbPx.toFixed(2)}px`;
+      overlay.style.setProperty("--tm-visual-track-h", thickness);
+      overlay.style.setProperty("--tm-thumb-size", thumbSize);
+      overlay.querySelectorAll?.(".tm-volume-slider-row").forEach((row) => {
+        row.style.setProperty("--tm-visual-track-h", thickness);
+        row.style.setProperty("--tm-thumb-size", thumbSize);
+      });
+      syncOverlayTicks(overlay);
+    }
+    function restoreOverlayPreview(overlay) {
+      if (!overlay) return;
+      delete overlay.dataset.tmOptionsPreview;
+      if (isAlwaysExpandedEnabled()) setOverlayExpanded(overlay, true, true);
+      else collapseOverlayIfIdle(overlay);
+      updateOverlayOpacity(overlay);
+    }
+    function setSavedSliderThicknessPercent(value) {
+      write(keys.sliderThickness, String(normalizeSliderThicknessPercent(value, defaults.sliderThickness)));
+      updateSliderThickness(getOverlay());
+    }
+    function resetSavedSliderThicknessPercent() {
+      remove(keys.sliderThickness);
+      updateSliderThickness(getOverlay());
+    }
+    function beginExpandedSliderPreview(kind) {
+      const overlay = getOverlay();
+      if (!overlay || isAlwaysExpandedEnabled()) return;
+      overlay.dataset.tmOptionsPreview = kind;
+      clearExpandedHold(overlay);
+      setOverlayExpanded(overlay, true, true);
+      updateOverlayOpacity(overlay);
+    }
+    function endExpandedSliderPreview(kind) {
+      const overlay = document2.getElementById(overlayId);
+      if (overlay?.dataset.tmOptionsPreview !== kind) return;
+      restoreOverlayPreview(overlay);
+    }
+    const beginThicknessSliderPreview = () => beginExpandedSliderPreview("thickness");
+    const endThicknessSliderPreview = () => endExpandedSliderPreview("thickness");
+    const beginSizeSliderPreview = () => beginExpandedSliderPreview("size");
+    const endSizeSliderPreview = () => endExpandedSliderPreview("size");
+    function beginOpacitySliderPreview(focused) {
+      const overlay = getOverlay();
+      if (!overlay) return;
+      overlay.dataset.tmOptionsPreview = focused ? "opacity-active" : "opacity-idle";
+      clearExpandedHold(overlay);
+      setOverlayExpanded(overlay, focused, true, focused ? {} : { ignoreAlwaysExpanded: true });
+      updateOverlayOpacity(overlay);
+    }
+    function endOpacitySliderPreview() {
+      const overlay = document2.getElementById(overlayId);
+      if (!overlay?.dataset.tmOptionsPreview?.startsWith("opacity-")) return;
+      restoreOverlayPreview(overlay);
+    }
+    function isOverlayInteractionFocused(overlay) {
+      return overlay?.dataset.tmOptionsPreview === "thickness" || overlay?.dataset.tmOptionsPreview === "size" || overlay?.dataset.tmOptionsPreview === "opacity-active" || overlay?.dataset.tmDragging === "true" || overlay?.dataset.tmHovering === "true" || overlay?.matches?.(":hover") || overlay?.contains?.(document2.activeElement) && document2.activeElement.matches(":focus-visible");
+    }
+    function syncFromStorage(changedKey = null) {
+      const watchedKeys = new Set(Object.values(keys).filter(Boolean));
+      if (changedKey !== null && !watchedKeys.has(changedKey)) return;
+      if (changedKey === null) {
+        for (const key of watchedKeys) {
+          if (!sessionValues.get(key)?.unsaved) sessionValues.delete(key);
+        }
+      } else if (!sessionValues.get(changedKey)?.unsaved) {
+        sessionValues.delete(changedKey);
+      }
+      const overlay = document2.getElementById(overlayId);
+      if (changedKey === null || changedKey === keys.mode) {
+        onModeChanged?.(getVolumeSliderMode());
+      }
+      if (changedKey === null || changedKey === keys.location) {
+        onPlacementChanged?.();
+      }
+      if (changedKey === null || changedKey === keys.appearance) {
+        updateOverlayAppearance(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.step || changedKey === keys.legacySnap) {
+        updateVolumeStepUi(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.expanded) {
+        const target = overlay || document2.getElementById(overlayId);
+        if (target) {
+          clearExpandedHold?.(target);
+          if (isAlwaysExpandedEnabled()) setOverlayExpanded?.(target, true);
+          else collapseOverlayIfIdle?.(target);
+        }
+      }
+      if (changedKey === null || changedKey === keys.idleOpacity || changedKey === keys.activeOpacity) {
+        updateOverlayOpacity(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.overlaySize) {
+        updateOverlaySize(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.sliderThickness) {
+        updateSliderThickness(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.normalization || changedKey === keys.normalizationBoost) {
+        onNormalizationChanged?.();
+      }
+      onExternalChange?.(changedKey);
+    }
+    if (hostWindow?.addEventListener) {
+      hostWindow.addEventListener("storage", (event) => {
+        if (storage && event.storageArea && event.storageArea !== storage) return;
+        syncFromStorage(event.key ?? null);
+      });
+    }
+    function setVolumeSliderMode(mode) {
+      const normalizedMode = normalizeVolumeSliderMode(mode) || "on";
+      write(keys.mode, normalizedMode);
+      onModeChanged(normalizedMode);
+    }
+    const isOverlayEnabled = () => getVolumeSliderMode() !== "off";
+    const isNativeVolumeReplacementEnabled = () => getVolumeSliderMode() === "replace-native";
+    return {
+      isNormalizationEnabled,
+      setNormalizationEnabled,
+      isNormalizationBoostEnabled,
+      setNormalizationBoostEnabled,
+      getVolumeSliderMode,
+      isSliderOnVideo,
+      setSliderLocation,
+      getVolumeAppearance,
+      setVolumeAppearance,
+      updateOverlayAppearance,
+      getVolumeStep,
+      setVolumeStep,
+      isAlwaysExpandedEnabled,
+      setAlwaysExpandedEnabled,
+      getSavedOverlayOpacityPercent,
+      setSavedOverlayOpacityPercent,
+      resetSavedOverlayOpacityPercent,
+      getSavedOverlaySizePercent,
+      setSavedOverlaySizePercent,
+      resetSavedOverlaySizePercent,
+      getSavedSliderThicknessPercent,
+      setSavedSliderThicknessPercent,
+      resetSavedSliderThicknessPercent,
+      beginThicknessSliderPreview,
+      endThicknessSliderPreview,
+      beginSizeSliderPreview,
+      endSizeSliderPreview,
+      beginOpacitySliderPreview,
+      endOpacitySliderPreview,
+      updateSliderThickness,
+      isOverlayInteractionFocused,
+      updateOverlayOpacity,
+      setVolumeSliderMode,
+      isOverlayEnabled,
+      isNativeVolumeReplacementEnabled,
+      syncFromStorage
+    };
+  }
+
+  // src/shared/options.js
+  var focusableSelector = [
+    'input:not(:disabled):not([tabindex="-1"])',
+    'button:not(:disabled):not([tabindex="-1"])',
+    'select:not(:disabled):not([tabindex="-1"])',
+    'textarea:not(:disabled):not([tabindex="-1"])',
+    '[tabindex]:not([tabindex="-1"])'
+  ].join(",");
+  function isHiddenFromFocus(element, boundary) {
+    const view = element.ownerDocument?.defaultView;
+    for (let current = element; current; current = current.parentElement) {
+      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return true;
+      const style = view?.getComputedStyle?.(current);
+      if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return true;
+      if (current === boundary) break;
+    }
+    return false;
+  }
+  function getOptionsPopupFocusable(popup) {
+    return Array.from(popup.querySelectorAll(focusableSelector)).filter((element) => !isHiddenFromFocus(element, popup));
+  }
+  function bindOptionsPopupKeyboard({ document: document2, popup, closePopup }) {
+    const handler = (event) => {
+      if (event.key === "Escape") {
+        try {
+          if (popup.querySelector("select:open")) return;
+        } catch {
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        closePopup(true);
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+      const focusable = getOptionsPopupFocusable(popup);
+      if (!focusable.length) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document2.addEventListener("keydown", handler, true);
+    return () => document2.removeEventListener("keydown", handler, true);
+  }
+  function createOptionsButtonIconSvg(document2) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const svg = document2.createElementNS(namespace, "svg");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("height", "24");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    for (const [row, x, y] of [["top", 15, 5], ["middle", 7, 11], ["bottom", 11, 17]]) {
+      const track = document2.createElementNS(namespace, "rect");
+      track.setAttribute("x", "3");
+      track.setAttribute("y", String(y));
+      track.setAttribute("width", "18");
+      track.setAttribute("height", "2");
+      track.setAttribute("fill", "#fff");
+      const handle = document2.createElementNS(namespace, "rect");
+      handle.setAttribute("class", `tm-options-handle tm-options-handle-${row}`);
+      handle.setAttribute("x", String(x));
+      handle.setAttribute("y", String(y - 2));
+      handle.setAttribute("width", "2");
+      handle.setAttribute("height", "6");
+      handle.setAttribute("fill", "#fff");
+      svg.append(track, handle);
+    }
+    return svg;
+  }
+
+  // src/shared/lifecycle.js
+  function createOverlayLifecycle() {
+    let active = null;
+    return {
+      get active() {
+        return active;
+      },
+      owns(root) {
+        return active?.root === root;
+      },
+      set(root, cleanup) {
+        active = { root, cleanup };
+      },
+      dispose() {
+        const owned = active;
+        active = null;
+        if (!owned) return;
+        owned.cleanup();
+        owned.root.remove();
+      }
+    };
+  }
+  function createCleanupRegistry() {
+    const cleanups = [];
+    let disposed = false;
+    function add(cleanup) {
+      if (typeof cleanup !== "function") return cleanup;
+      if (disposed) cleanup();
+      else cleanups.push(cleanup);
+      return cleanup;
+    }
+    function listen(target, type, handler, options) {
+      target?.addEventListener?.(type, handler, options);
+      add(() => target?.removeEventListener?.(type, handler, options));
+      return handler;
+    }
+    function dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (let index = cleanups.length - 1; index >= 0; index -= 1) {
+        cleanups[index]();
+      }
+      cleanups.length = 0;
+    }
+    return { add, listen, dispose, get disposed() {
+      return disposed;
+    } };
+  }
+  function createVideoLocator(document2, window2) {
+    let cachedVideo = null;
+    function getVideoElement() {
+      if (cachedVideo?.isConnected) return cachedVideo;
+      const videos = document2.querySelectorAll("video");
+      if (!videos.length) {
+        cachedVideo = null;
+        return null;
+      }
+      cachedVideo = [...videos].reduce((largest, video) => {
+        const area = video.clientWidth * video.clientHeight;
+        const largestArea = largest.clientWidth * largest.clientHeight;
+        return area > largestArea ? video : largest;
+      }, videos[0]);
+      return cachedVideo;
+    }
+    function resetVideoElement() {
+      cachedVideo = null;
+    }
+    function ensurePlayerPositioning(player) {
+      if (player && window2.getComputedStyle(player).position === "static") player.style.position = "relative";
+    }
+    return { getVideoElement, resetVideoElement, ensurePlayerPositioning };
+  }
+
+  // src/shared/options-styles.js
+  var OPTIONS_STYLE_TEMPLATE = String.raw`
+            #{{optionsButtonId}} {
+                opacity: 0.94;
+            }
+            #{{optionsButtonId}}:hover,
+            #{{optionsButtonId}}:focus-visible,
+            #{{optionsButtonId}}[aria-expanded="true"] {
+                opacity: 1;
+            }
+            #{{optionsButtonId}}[data-tm-volume-mode="off"] svg {
+                opacity: 0.58;
+            }
+            #{{optionsButtonId}} svg {
+                display: block;
+                height: {{optionsIconSize}};
+                width: {{optionsIconSize}};
+            }
+            #{{optionsButtonId}} .tm-options-handle {
+                transform: translateX(0);
+                transition: transform 180ms cubic-bezier(0.2, 0, 0.2, 1);
+            }
+            #{{optionsButtonId}}[aria-expanded="true"] .tm-options-handle-top {
+                transform: translateX(-8px);
+            }
+            #{{optionsButtonId}}[aria-expanded="true"] .tm-options-handle-middle {
+                transform: translateX(8px);
+            }
+            #{{optionsButtonId}}[aria-expanded="true"] .tm-options-handle-bottom {
+                transform: translateX(-6px);
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #{{optionsButtonId}} .tm-options-handle { transition: none; }
+            }
+            #{{optionsPopupId}} {
+                background: rgba(20, 20, 22, 0.92);
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 10px;
+                box-shadow: 0 10px 34px rgba(0, 0, 0, 0.52);
+                color: #fff;
+                display: flex;
+                flex-direction: column;
+                font-family: {{optionsFontFamily}};
+                font-size: 14px;
+                line-height: 1;
+                max-height: 70vh;
+                max-width: calc(100vw - 16px);
+                min-width: 288px;
+                outline: none;
+                overflow: hidden;
+                position: absolute;
+                user-select: none;
+                width: 320px;
+                z-index: 10001;
+            }
+            #{{optionsPopupId}},
+            #{{optionsPopupId}} * {
+                box-sizing: border-box;
+            }
+            #{{optionsPopupId}} button {
+                -webkit-appearance: none;
+                appearance: none;
+                font-family: inherit;
+                letter-spacing: normal;
+                margin: 0;
+                text-transform: none;
+            }
+            #{{optionsPopupId}} .tm-volume-options-button-label {
+                display: block;
+                font-size: 14px;
+                font-weight: 400;
+                min-width: 0;
+            }
+            #{{optionsPopupId}}[hidden] {
+                display: none;
+            }
+            #{{optionsPopupId}} [hidden] {
+                display: none !important;
+            }
+            #{{optionsPopupId}} .tm-volume-options-mode {
+                align-items: center;
+                display: flex;
+                flex-shrink: 0;
+                justify-content: space-between;
+                gap: 12px;
+                padding: 8px 16px 10px;
+                line-height: 20px;
+            }
+            #{{optionsPopupId}} select {
+                -webkit-appearance: none;
+                appearance: none;
+                background-color: rgba(255, 255, 255, 0.08);
+                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+                background-position: right 12px center;
+                background-repeat: no-repeat;
+                background-size: 12px 12px;
+                border: 0;
+                border-radius: 6px;
+                color: #fff;
+                color-scheme: dark;
+                cursor: pointer;
+                font: inherit;
+                line-height: 20px;
+                outline: none;
+                padding: 7px 32px 7px 10px;
+                width: 176px;
+            }
+            #{{optionsPopupId}} select:open {
+                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 7.5 3-3 3 3' fill='none' stroke='%23fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+            }
+            #{{optionsPopupId}} select:focus-visible {
+                background-color: rgba(255, 255, 255, 0.16);
+            }
+            #{{optionsPopupId}} select option {
+                background-color: #242424;
+                color: #fff;
+            }
+            #{{optionsPopupId}} .tm-volume-options-tabs {
+                border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+                display: grid;
+                flex-shrink: 0;
+                grid-template-columns: 1fr 1fr;
+                padding: 0 16px;
+            }
+            #{{optionsPopupId}} .tm-volume-options-tab {
+                background: transparent;
+                border: 0;
+                color: rgba(255, 255, 255, 0.65);
+                cursor: pointer;
+                display: grid;
+                padding: 11px 0;
+                place-items: center;
+            }
+            #{{optionsPopupId}} .tm-volume-options-tab[aria-selected="true"] {
+                box-shadow: inset 0 -2px {{accentDark}};
+                color: #fff;
+            }
+            #{{optionsPopupId}} .tm-volume-options-tab:hover {
+                color: #fff;
+            }
+            #{{optionsPopupId}} :is(button, input):focus-visible {
+                outline: 2px solid {{accentDark}};
+                outline-offset: -2px;
+            }
+            #{{optionsPopupId}} .tm-volume-options-normalization-feedback {
+                background: rgba(255, 255, 255, 0.05);
+                border: 1px solid rgba(255, 255, 255, 0.09);
+                border-radius: 6px;
+                margin-top: 6px;
+                padding: 8px 10px;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status {
+                color: rgba(255, 255, 255, 0.9);
+                margin: 0;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status::before {
+                background: rgba(255, 255, 255, 0.45);
+                border-radius: 50%;
+                content: '';
+                display: inline-block;
+                height: 6px;
+                margin-right: 7px;
+                vertical-align: 1px;
+                width: 6px;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="active"]::before {
+                background: #60cf83;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="warning"]::before {
+                background: #f0b429;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="error"]::before {
+                background: #e85d5d;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-details {
+                white-space: pre-line;
+            }
+            #{{optionsPopupId}} .tm-volume-options-step-setting {
+                margin-top: 14px;
+            }
+            #{{optionsPopupId}} .tm-volume-options-step-setting .tm-volume-options-section-label {
+                color: rgba(255, 255, 255, 0.75);
+                font-size: 12px;
+                font-weight: 400;
+                margin-bottom: 8px;
+            }
+            #{{optionsPopupId}} .tm-volume-options-appearance-hint {
+                padding: 8px 16px 0;
+            }
+{{platformOptionsCss}}
+            .tm-volume-options-header {
+                align-items: center;
+                display: flex;
+                flex-shrink: 0;
+                padding: 10px 16px 4px;
+            }
+            .tm-volume-options-title {
+                color: #fff;
+                font-size: 15px;
+                font-weight: 600;
+                line-height: 20px;
+            }
+            .tm-volume-options-body {
+                flex: 1 1 auto;
+                min-height: 0;
+                overflow-x: hidden;
+                overflow-y: auto;
+                overscroll-behavior: contain;
+                padding: 10px 0 8px;
+                scrollbar-color: rgba(255, 255, 255, 0.34) rgba(255, 255, 255, 0.08);
+                scrollbar-width: thin;
+            }
+            .tm-volume-options-body::-webkit-scrollbar {
+                width: 8px;
+            }
+            .tm-volume-options-body::-webkit-scrollbar-track {
+                background: rgba(255, 255, 255, 0.06);
+                border-radius: 4px;
+            }
+            .tm-volume-options-body::-webkit-scrollbar-thumb {
+                background: rgba(255, 255, 255, 0.28);
+                background-clip: padding-box;
+                border: 2px solid transparent;
+                border-radius: 4px;
+            }
+            .tm-volume-options-body::-webkit-scrollbar-thumb:hover {
+                background: rgba(255, 255, 255, 0.42);
+                background-clip: padding-box;
+            }
+            .tm-volume-options-section {
+                padding: 10px 16px;
+            }
+            .tm-volume-options-section:first-child {
+                padding-top: 0;
+            }
+            .tm-volume-options-section:last-child {
+                padding-bottom: 0;
+            }
+            .tm-volume-options-section + .tm-volume-options-section {
+                border-top: 1px solid rgba(255, 255, 255, 0.08);
+                padding-top: 12px;
+            }
+            .tm-volume-options-section-label {
+                color: #fff;
+                font-size: 14px;
+                font-weight: 600;
+                line-height: 20px;
+                margin: 0 0 10px;
+            }
+            .tm-volume-options-checklist {
+                display: flex;
+                flex-direction: column;
+            }
+            #{{optionsPopupId}} .tm-volume-options-help {
+                color: rgba(255, 255, 255, 0.7);
+                font-size: 12px;
+                line-height: 1.4;
+                margin: 6px 0 0;
+                white-space: normal;
+            }
+            #{{optionsPopupId}} .tm-volume-options-checklist .tm-volume-options-row {
+                align-items: center;
+                column-gap: 12px;
+                display: grid;
+                grid-template-columns: 1fr 32px;
+                justify-content: stretch;
+                margin: 0 -8px;
+                min-height: 36px;
+                padding: 5px 8px;
+                width: calc(100% + 16px);
+            }
+            .tm-volume-options-checklist .tm-volume-options-row > .tm-volume-options-button-label {
+                justify-self: start;
+                min-width: 0;
+            }
+            .tm-volume-options-checklist .tm-volume-options-checkbox {
+                justify-self: end;
+            }
+            .tm-volume-options-row {
+                align-items: center;
+                background: transparent;
+                border: 0;
+                border-radius: 6px;
+                color: #fff;
+                cursor: pointer;
+                display: flex;
+                font-size: 13px;
+                font-weight: 400;
+                line-height: 18px;
+                min-height: 34px;
+                padding: 7px 8px;
+                text-align: left;
+                transition: background 0.12s ease;
+            }
+            .tm-volume-options-row > .tm-volume-options-button-label {
+                display: block;
+                line-height: 18px;
+            }
+            .tm-volume-options-row:hover,
+            .tm-volume-options-row:focus-visible {
+                background: rgba(255, 255, 255, 0.08);
+                outline: none;
+            }
+            .tm-volume-options-row:disabled {
+                cursor: not-allowed;
+                opacity: 0.45;
+            }
+            .tm-volume-options-checkbox {
+                background: rgba(255, 255, 255, 0.22);
+                border: 0;
+                border-radius: 10px;
+                display: block;
+                flex-shrink: 0;
+                height: 18px;
+                position: relative;
+                width: 32px;
+            }
+            .tm-volume-options-checkbox::after {
+                background: #fff;
+                border-radius: 50%;
+                content: '';
+                height: 14px;
+                left: 2px;
+                position: absolute;
+                top: 2px;
+                width: 14px;
+            }
+            .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox {
+                background: {{accentDark}};
+            }
+            .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox::after {
+                left: 16px;
+            }
+            .tm-volume-options-section-label + * {
+                padding-top: 2px;
+            }
+            .tm-volume-options-segment {
+                display: flex;
+                gap: 8px;
+                width: 100%;
+            }
+            .tm-volume-options-segment .tm-volume-options-radio {
+                background: rgba(255, 255, 255, 0.08);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+            }
+            .tm-volume-options-segment .tm-volume-options-radio:hover,
+            .tm-volume-options-segment .tm-volume-options-radio:focus-visible {
+                background: rgba(255, 255, 255, 0.14);
+                border-color: rgba(255, 255, 255, 0.2);
+            }
+            .tm-volume-options-radio {
+                align-items: center;
+                background: transparent;
+                border: 0;
+                border-radius: 6px;
+                color: rgba(255, 255, 255, 0.82);
+                cursor: pointer;
+                display: grid;
+                flex: 1 1 0;
+                font-size: 12px;
+                font-weight: 600;
+                line-height: 16px;
+                min-height: 34px;
+                min-width: 0;
+                padding: 0 10px;
+                place-items: center;
+                text-align: center;
+                transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+            }
+            .tm-volume-options-radio > .tm-volume-options-button-label {
+                line-height: 16px;
+                max-width: 100%;
+                text-align: center;
+                width: 100%;
+            }
+            .tm-volume-options-radio:hover,
+            .tm-volume-options-radio:focus-visible {
+                background: rgba(255, 255, 255, 0.1);
+                outline: none;
+            }
+            .tm-volume-options-radio[aria-checked="true"] {
+                background: {{accentDark}};
+                border-color: {{accentDark}};
+                box-shadow: none;
+                color: #fff;
+                text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+            }
+            .tm-volume-options-opacity-row {
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+            }
+            .tm-volume-options-section-label + .tm-volume-options-opacity-row {
+                margin-top: 2px;
+            }
+            .tm-volume-options-opacity-row + .tm-volume-options-opacity-row {
+                margin-top: 12px;
+            }
+            .tm-volume-options-opacity-label-group {
+                align-items: baseline;
+                display: flex;
+                gap: 6px;
+                min-width: 0;
+            }
+            .tm-volume-options-opacity-name {
+                color: #fff;
+                font-size: 13px;
+                line-height: 18px;
+            }
+            .tm-volume-options-opacity-value {
+                color: rgba(255, 255, 255, 0.65);
+                font-size: 12px;
+                line-height: 18px;
+            }
+            .tm-volume-options-opacity-controls {
+                align-items: center;
+                display: flex;
+                gap: 12px;
+            }
+            .tm-volume-options-opacity-reset {
+                align-items: center;
+                background: rgba(255, 255, 255, 0.12);
+                border: 0;
+                border-radius: 6px;
+                color: rgba(255, 255, 255, 0.9);
+                cursor: pointer;
+                display: grid;
+                flex-shrink: 0;
+                font-size: 11px;
+                font-weight: 500;
+                height: 28px;
+                line-height: 16px;
+                min-width: 52px;
+                padding: 0 10px;
+                place-items: center;
+                text-align: center;
+            }
+            .tm-volume-options-opacity-reset > .tm-volume-options-button-label {
+                line-height: 16px;
+                text-align: center;
+            }
+            .tm-volume-options-opacity-reset:hover,
+            .tm-volume-options-opacity-reset:focus-visible {
+                background: rgba(255, 255, 255, 0.26);
+            }
+            .tm-volume-options-opacity-slider {
+                -webkit-appearance: none;
+                appearance: none;
+                background: linear-gradient(to right,
+                    rgba(255, 255, 255, 0.92) 0%,
+                    rgba(255, 255, 255, 0.92) var(--tm-opacity-fill, 0%),
+                    rgba(255, 255, 255, 0.22) var(--tm-opacity-fill, 0%),
+                    rgba(255, 255, 255, 0.22) 100%);
+                border-radius: 3px;
+                cursor: pointer;
+                display: block;
+                flex: 1 1 auto;
+                height: 4px;
+                margin: 0;
+                min-width: 0;
+                outline: none;
+                width: 100%;
+            }
+            .tm-volume-options-opacity-slider::-webkit-slider-runnable-track {
+                background: transparent;
+                border: none;
+                height: 4px;
+            }
+            .tm-volume-options-opacity-slider::-moz-range-track {
+                background: transparent;
+                border: none;
+                height: 4px;
+            }
+            .tm-volume-options-opacity-slider::-webkit-slider-thumb {
+                -webkit-appearance: none;
+                appearance: none;
+                background: #fff;
+                border: 0;
+                border-radius: 50%;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+                cursor: pointer;
+                height: 14px;
+                margin-top: -5px;
+                width: 14px;
+            }
+            .tm-volume-options-opacity-slider::-moz-range-thumb {
+                background: #fff;
+                border: 0;
+                border-radius: 50%;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+                cursor: pointer;
+                height: 14px;
+                width: 14px;
+            }
+        `;
+  function getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass) {
+    if (platform === "twitch") {
+      return `            #${optionsButtonId}-wrapper {
+                align-items: center;
+                display: inline-flex;
+                flex: 0 0 auto;
+                position: relative;
+            }
+            #${optionsButtonId} {
+                align-items: center;
+                display: inline-flex;
+                justify-content: center;
+            }
+            .tm-volume-options-controls-shell-hold,
+            [data-a-target="player-controls"].tm-volume-options-controls-hold,
+            [data-a-target="player-controls"].tm-volume-options-controls-hold #channel-player {
+                opacity: 1 !important;
+                pointer-events: auto !important;
+                visibility: visible !important;
+            }`;
+    }
+    return `            .tm-volume-options-open .ytp-tooltip {
+                display: none !important;
+            }
+            #movie_player.ytp-autohide:not(.tm-volume-options-controls-hold) .ytp-chrome-bottom,
+            #movie_player.ytp-hide-controls:not(.tm-volume-options-controls-hold) .ytp-chrome-bottom {
+                pointer-events: none !important;
+            }
+            #movie_player.${closeHideControlsClass}:not(.tm-volume-options-controls-hold) .ytp-chrome-bottom {
+                opacity: 0 !important;
+                pointer-events: none !important;
+            }
+            .tm-volume-options-controls-hold .ytp-chrome-bottom {
+                opacity: 1 !important;
+                pointer-events: auto !important;
+                visibility: visible !important;
+            }`;
+  }
+  function installOptionsStyles({
+    document: document2,
+    platform,
+    styleId,
+    optionsButtonId,
+    optionsPopupId,
+    accentDark,
+    closeHideControlsClass = ""
+  }) {
+    const style = createStyleElement(document2, styleId);
+    if (!style) return;
+    style.textContent = fillStyleTemplate(OPTIONS_STYLE_TEMPLATE, {
+      optionsButtonId,
+      optionsPopupId,
+      accentDark,
+      optionsIconSize: platform === "twitch" ? "20px" : "24px",
+      optionsFontFamily: platform === "twitch" ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)' : '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif',
+      platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
+    });
+  }
+
+  // src/shared/slider-styles.js
+  var SLIDER_STYLE_TEMPLATE = String.raw`
+#{{overlayId}} {
+  --tm-pill-min-width: 228px;
+  --tm-pill-zoom-adaptive-width: calc(34vw - 92px);
+  --tm-pill-max-width: 368px;
+  /* Browser zoom reduces the CSS viewport width, so this shrinks the expanded pill before it clips offscreen. */
+  --tm-pill-expanded-width: clamp(var(--tm-pill-min-width), var(--tm-pill-zoom-adaptive-width), var(--tm-pill-max-width));
+  --tm-label-row-width: 50px;
+  --tm-slider-row-offset: 62px;
+  --tm-normalization-accent: {{normalizationAccent}};
+  filter: {{panelDropShadow}};
+}
+{{platformFootprintCss}}
+#{{overlayId}}.tm-volume-appearance-classic {
+  --tm-pill-min-width: 274px;
+  --tm-pill-zoom-adaptive-width: calc(34vw - 46px);
+  --tm-pill-max-width: 414px;
+  --tm-label-row-width: 96px;
+  --tm-slider-row-offset: 108px;
+}{{compactCss}}
+@media (max-width: 320px) {
+  {{smallDefaultSelectors}} {
+    --tm-pill-min-width: 176px;
+    --tm-pill-zoom-adaptive-width: min(216px, calc(64vw - 14px));
+  }
+
+  {{smallClassicSelectors}} {
+    --tm-pill-min-width: 196px;
+    --tm-pill-zoom-adaptive-width: min(262px, calc(64vw + 6px));
+  }
+
+  #{{overlayId}} .tm-volume-slider-row {
+    --tm-active-track-h: 9px;
+    --tm-visual-track-h: 4px;
+    --tm-thumb-size: 18px;
+  }
+}
+
+#{{overlayId}} input[type=range] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  height: 42px;
+  border: none;
+  border-radius: 999px;
+  box-sizing: border-box;
+  outline: none;
+  position: relative;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+  z-index: 2;
+  overflow: visible;
+}
+
+#{{overlayId}} input[type=range]::-webkit-slider-runnable-track {
+  border: none;
+  background: transparent;
+  height: var(--tm-active-track-h, 9px);
+  border-radius: var(--tm-track-radius);
+}
+
+#{{overlayId}} input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: var(--tm-thumb-size);
+  height: var(--tm-thumb-size);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #ffffff, #f0f0f0);
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+  margin-top: calc((var(--tm-active-track-h, 9px) - var(--tm-thumb-size, 22px)) / 2);
+}
+
+#{{overlayId}} input[type=range]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
+}
+
+#{{overlayId}} input[type=range]::-webkit-slider-thumb:active {
+  transform: scale(1.05);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+#{{overlayId}} input[type=range]::-moz-range-thumb {
+  width: var(--tm-thumb-size);
+  height: var(--tm-thumb-size);
+  border-radius: 50%;
+  background: linear-gradient(145deg, #ffffff, #f0f0f0);
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+#{{overlayId}} input[type=range]::-moz-range-thumb:hover {
+  transform: scale(1.15);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
+}
+
+#{{overlayId}} input[type=range]::-moz-range-thumb:active {
+  transform: scale(1.05);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
+}
+
+#{{overlayId}} input[type=range]::-moz-range-track {
+  background: transparent;
+  height: var(--tm-active-track-h, 9px);
+  border-radius: var(--tm-track-radius);
+  border: none;
+  outline: none;
+}
+
+#{{overlayId}} input[type=range]::-moz-range-progress {
+  background: transparent;
+  border: none;
+}
+
+#{{overlayId}} input[type=range]::-moz-focus-outer {
+  border: none;
+  outline: none;
+}
+
+#{{overlayId}} .tm-volume-panel-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  border: none;
+  background: {{panelBackground}};
+  box-sizing: border-box;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  opacity: 1;
+  pointer-events: none;
+  transform: none;
+  transition: none;
+}
+
+#{{overlayId}} .tm-volume-icon-cell {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 40px;
+  height: 40px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  opacity: 1;
+  transition: opacity 0.1s ease;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+#{{overlayId}} .tm-volume-icon-cell:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+  border-radius: 50%;
+}
+
+#{{overlayId}}.tm-normalization-enabled {
+  /* Keep the inset waveform visible at the pill's rounded edge. */
+  overflow: clip !important;
+  overflow-clip-margin: 8px;
+}
+
+#{{overlayId}} .tm-normalization-icon {
+  position: absolute;
+  left: 28px;
+  top: 0;
+  width: 12px;
+  height: 12px;
+  display: block;
+  pointer-events: auto;
+}
+
+#{{overlayId}} .tm-normalization-icon svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+#{{overlayId}} .tm-normalization-icon circle {
+  fill: #17171b;
+  stroke: var(--tm-normalization-accent);
+  stroke-width: 1;
+}
+
+#{{overlayId}} .tm-normalization-icon path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+}
+
+#{{overlayId}} .tm-normalization-icon[hidden] {
+  display: none;
+}
+
+#{{overlayId}} .tm-normalization-description {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+#{{overlayId}} .tm-volume-indicator {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  opacity: 1;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#{{overlayId}} .tm-volume-indicator svg {
+  display: block;
+  width: 40px;
+  height: 40px;
+  overflow: visible;
+  shape-rendering: geometricPrecision;
+}
+
+#{{overlayId}} .tm-volume-arc-track,
+#{{overlayId}} .tm-volume-arc {
+  shape-rendering: geometricPrecision;
+}
+
+#{{overlayId}} .tm-volume-arc {
+  stroke-linecap: round;
+}
+
+#{{overlayId}} .tm-volume-speaker-icon {
+  color: rgba(255, 255, 255, 0.94);
+  display: none;
+}
+
+#{{overlayId}}.tm-volume-appearance-classic .tm-volume-percent {
+  display: none;
+}
+
+#{{overlayId}}.tm-volume-appearance-classic .tm-volume-indicator[data-volume-icon="muted"] .tm-volume-speaker-muted,
+#{{overlayId}}.tm-volume-appearance-classic .tm-volume-indicator[data-volume-icon="low"] .tm-volume-speaker-low,
+#{{overlayId}}.tm-volume-appearance-classic .tm-volume-indicator[data-volume-icon="high"] .tm-volume-speaker-high {
+  display: block;
+}
+
+#{{overlayId}} .tm-volume-percent {
+  fill: rgba(255, 255, 255, 0.96);
+  font: {{numberFont}};
+  font-variant-numeric: normal;
+  font-feature-settings: normal;
+  font-synthesis: none;
+  letter-spacing: 0;
+  text-shadow: none;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.95));
+  text-rendering: geometricPrecision;
+  user-select: none;
+}
+
+#{{overlayId}} .tm-volume-percent[data-compact] {
+  font-size: {{numberCompactSize}}px;
+  letter-spacing: {{numberCompactSpacing}}px;
+}
+
+#{{overlayId}} .tm-volume-indicator.muted {
+  filter: saturate(0.45);
+  opacity: 0.78;
+}
+
+#{{overlayId}} .tm-volume-controls {
+  position: relative;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
+}
+
+#{{overlayId}}.tm-collapsed .tm-volume-controls {
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
+}
+
+#{{overlayId}}.tm-expanded .tm-volume-controls {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transform: translateX(0);
+  transition: opacity 0.16s ease 0.035s, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1) 0.02s, visibility 0s linear 0s;
+}
+
+#{{overlayId}} .tm-volume-top-row {
+  flex: 0 0 auto;
+  position: relative;
+  width: var(--tm-label-row-width);
+  height: 40px;
+  box-sizing: border-box;
+  pointer-events: {{topRowPointerEvents}};
+}
+
+#{{overlayId}} #{{valueLabelId}} {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+{{labelVisualCss}}}
+
+#{{overlayId}}.tm-volume-appearance-classic #{{valueLabelId}} {
+  left: 36px;
+  top: 50%;
+  width: 58px;
+  height: auto;
+  overflow: visible;
+  clip-path: none;
+  transform: translateY(-50%);
+}
+
+#{{overlayId}} .tm-volume-slider-row {
+  --tm-active-track-h: 11px;
+  --tm-visual-track-h: 5px;
+  --tm-thumb-size: 22px;
+  --tm-track-radius: calc(var(--tm-visual-track-h, 5px) / 2);
+  flex: 0 0 calc(var(--tm-pill-expanded-width) - var(--tm-slider-row-offset));
+  width: calc(var(--tm-pill-expanded-width) - var(--tm-slider-row-offset));
+  min-width: 0;
+  height: 40px;
+}
+
+#{{overlayId}} .tm-slider-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  height: var(--tm-visual-track-h, 5px);
+  border-radius: 999px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+#{{overlayId}} .tm-slider-ticks {
+  position: absolute;
+  left: calc(var(--tm-thumb-size, 22px) / 2);
+  right: calc(var(--tm-thumb-size, 22px) / 2);
+  top: 50%;
+  transform: translateY(-50%);
+  height: var(--tm-visual-track-h, 5px);
+  overflow: visible;
+  pointer-events: none;
+  opacity: 1;
+  transition: none;
+  z-index: 1;
+}
+
+#{{overlayId}} .tm-slider-tick {
+  position: absolute;
+  top: 25%;
+  bottom: 25%;
+  width: var(--tm-slider-tick-width, 1px);
+  height: auto;
+  background: rgba(255,255,255,0.18);
+  transform: none;
+}
+
+#{{overlayId}} .tm-slider-tick-major {
+  top: 0;
+  bottom: 0;
+  background: rgba(255,255,255,0.46);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #{{overlayId}},
+  #{{overlayId}} .tm-volume-controls,
+  #{{overlayId}} .tm-volume-icon-cell,
+  #{{overlayId}} input[type=range],
+  #{{overlayId}} input[type=range]::-webkit-slider-thumb,
+  #{{overlayId}} input[type=range]::-moz-range-thumb {
+    transition: none !important;
+  }
+  #{{overlayId}} .tm-volume-controls {
+    transform: none;
+  }
+}
+
+        `;
+  var YOUTUBE_LABEL_VISUAL_CSS = '  font: 500 14px/40px "YouTube Noto", Roboto, Arial, Helvetica, sans-serif;\n  color: #fff;\n  text-align: center;\n  text-shadow: 0 0 2px rgb(0, 0, 0);\n  user-select: none;\n  letter-spacing: 0;\n';
+  function getSliderPlatformStyles(platform, overlayId) {
+    if (platform !== "twitch") {
+      return {
+        platformFootprintCss: `
+#movie_player.ytp-delhi-modern #${overlayId} .tm-volume-panel-bg {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+`,
+        compactCss: "\n",
+        smallDefaultSelectors: `#${overlayId}`,
+        smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic`,
+        panelBackground: "rgba(8, 13, 15, 0.34)",
+        topRowPointerEvents: "none !important",
+        labelVisualCss: YOUTUBE_LABEL_VISUAL_CSS
+      };
+    }
+    return {
+      platformFootprintCss: `
+/* Match Twitch's native control footprint so the custom control does not raise the control row. */
+#${overlayId}.tm-in-controls {
+  height: 32px !important;
+  min-height: 32px !important;
+  overflow: clip !important;
+  overflow-clip-margin: 4px;
+  transform: translateY(0) !important;
+}
+
+#${overlayId}.tm-in-controls .tm-volume-panel-bg {
+  top: -4px;
+  bottom: auto;
+  height: 40px;
+}
+
+#${overlayId}.tm-in-controls .tm-volume-icon-cell {
+  top: -4px;
+  left: 0;
+}
+`,
+      compactCss: `
+
+#${overlayId}.tm-volume-compact-layout {
+  --tm-pill-min-width: 208px;
+  --tm-pill-zoom-adaptive-width: min(252px, calc(64vw - 14px));
+}
+
+#${overlayId}.tm-volume-compact-layout.tm-volume-appearance-classic {
+  --tm-pill-min-width: 228px;
+  --tm-pill-zoom-adaptive-width: min(292px, calc(64vw + 6px));
+}
+
+#${overlayId}.tm-volume-compact-layout .tm-volume-slider-row {
+  --tm-active-track-h: 9px;
+  --tm-visual-track-h: 4px;
+  --tm-thumb-size: 18px;
+}
+`,
+      smallDefaultSelectors: `#${overlayId},
+  #${overlayId}.tm-volume-compact-layout`,
+      smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic,
+  #${overlayId}.tm-volume-compact-layout.tm-volume-appearance-classic`,
+      panelBackground: "rgba(55, 48, 62, 0.34)",
+      topRowPointerEvents: "none",
+      labelVisualCss: ""
+    };
+  }
+  function installVolumeSliderStyles({ document: document2, platform, overlayId, valueLabelId, panelDropShadow }) {
+    const style = createStyleElement(document2, "tm-volume-slider-style");
+    if (!style) return;
+    style.textContent = fillStyleTemplate(SLIDER_STYLE_TEMPLATE, {
+      overlayId,
+      valueLabelId,
+      panelDropShadow,
+      normalizationAccent: platform === "twitch" ? "#a970ff" : "#cc4444",
+      numberFont: `${VOLUME_NUMBER_FONT_WEIGHT} ${VOLUME_NUMBER_FONT_SIZE}px/1 ${VOLUME_NUMBER_FONT_FAMILY}`,
+      numberCompactSize: VOLUME_NUMBER_COMPACT_SIZE,
+      numberCompactSpacing: VOLUME_NUMBER_COMPACT_SPACING,
+      ...getSliderPlatformStyles(platform, overlayId)
+    });
+  }
+
+  // src/shared/slider-interactions.js
+  function createVolumeControlElements({
+    document: document2,
+    overlay,
+    sliderId,
+    valueLabelId,
+    makeVolumeIndicatorSvg,
+    populateSliderTicks,
+    getVolumeStep
+  }) {
+    const iconCell = document2.createElement("button");
+    iconCell.type = "button";
+    iconCell.className = "tm-volume-icon-cell";
+    const indicator = document2.createElement("div");
+    indicator.className = "tm-volume-indicator";
+    indicator.appendChild(makeVolumeIndicatorSvg());
+    iconCell.appendChild(indicator);
+    const normalizationIcon = createNormalizationIcon(document2);
+    const normalizationDescription = document2.createElement("span");
+    normalizationDescription.className = "tm-normalization-description";
+    normalizationDescription.id = `${overlay.id}-normalization-description`;
+    normalizationDescription.textContent = normalizationIcon.dataset.tmTooltip;
+    iconCell.append(normalizationIcon, normalizationDescription);
+    const panelBg = document2.createElement("div");
+    panelBg.className = "tm-volume-panel-bg";
+    const topRow = document2.createElement("div");
+    topRow.className = "tm-volume-controls tm-volume-top-row";
+    const label = document2.createElement("div");
+    label.id = valueLabelId;
+    label.textContent = "100%";
+    topRow.appendChild(label);
+    const sliderWrap = document2.createElement("div");
+    sliderWrap.className = "tm-volume-controls tm-volume-slider-row";
+    Object.assign(sliderWrap.style, {
+      position: "relative",
+      height: "40px",
+      display: "flex",
+      alignItems: "center"
+    });
+    const tickOverlay = document2.createElement("div");
+    tickOverlay.className = "tm-slider-ticks";
+    populateSliderTicks(tickOverlay);
+    const sliderTrack = document2.createElement("div");
+    sliderTrack.className = "tm-slider-track";
+    const slider = document2.createElement("input");
+    slider.id = sliderId;
+    slider.type = "range";
+    slider.min = "0";
+    slider.max = "100";
+    slider.step = "1";
+    slider.dataset.tmVolumeStep = String(getVolumeStep());
+    Object.assign(slider.style, {
+      width: "100%",
+      display: "block",
+      margin: "0",
+      cursor: "pointer"
+    });
+    slider.setAttribute("aria-label", "Volume");
+    slider.setAttribute("aria-describedby", valueLabelId);
+    sliderWrap.append(sliderTrack, slider, tickOverlay);
+    overlay.append(panelBg, iconCell, topRow, sliderWrap);
+    return { iconCell, topRow, label, tickOverlay, slider };
+  }
+  function syncVolumeControl({ slider, label, overlay, value, muted, updateSliderBar, updateVolumeIndicator }) {
+    slider.value = String(value);
+    label.textContent = muted ? "Muted" : `${value}%`;
+    updateSliderBar(slider);
+    updateVolumeIndicator(overlay, value, muted);
+  }
+  function bindWheelVolumeStep({ target, slider, getVolumeStep, beforeApply, applyValue }) {
+    const pixelThreshold = 40;
+    const gestureGapMs = 250;
+    let accumulatedPixels = 0;
+    let lastDirection = 0;
+    let lastTime = 0;
+    const handler = (event) => {
+      if (event.ctrlKey || event.metaKey || event.defaultPrevented || !Number.isFinite(event.deltaY) || event.deltaY === 0) {
+        accumulatedPixels = 0;
+        lastDirection = 0;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const direction = event.deltaY < 0 ? 1 : -1;
+      if (direction !== lastDirection || event.timeStamp - lastTime > gestureGapMs) {
+        accumulatedPixels = 0;
+      }
+      lastDirection = direction;
+      lastTime = event.timeStamp;
+      accumulatedPixels += (event.deltaMode || 0) === 0 ? Math.min(Math.abs(event.deltaY), pixelThreshold) : pixelThreshold;
+      if (accumulatedPixels < pixelThreshold) {
+        return;
+      }
+      accumulatedPixels -= pixelThreshold;
+      const currentValue = Number(slider.value) || 0;
+      const step = event.shiftKey ? 1 : getVolumeStep();
+      const nextValue = stepVolume(currentValue, direction, step);
+      if (nextValue === currentValue) {
+        return;
+      }
+      beforeApply?.(event, nextValue);
+      slider.value = String(nextValue);
+      applyValue(nextValue);
+    };
+    target.addEventListener("wheel", handler, { passive: false });
+    return () => target.removeEventListener("wheel", handler, { passive: false });
+  }
+  function getMajorTickPressValue(slider, clientX, volumeStep) {
+    if (volumeStep !== 1 && volumeStep !== 2) return null;
+    if (!Number.isFinite(clientX)) return null;
+    const tickOverlay = slider?.parentElement?.querySelector?.(".tm-slider-ticks");
+    const overlayRect = tickOverlay?.getBoundingClientRect?.();
+    if (!overlayRect || !Number.isFinite(overlayRect.width) || overlayRect.width <= 0) return null;
+    const majorTicks = Array.from(tickOverlay.querySelectorAll?.(".tm-slider-tick-major") || []);
+    let nearestValue = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    for (const tick of majorTicks) {
+      const value = Number(tick.dataset?.tmTickPct);
+      const rect = tick.getBoundingClientRect?.();
+      if (!Number.isFinite(value) || !rect) continue;
+      const center = Number(rect.left) + Number(rect.width) / 2;
+      const distance = Math.abs(clientX - center);
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearestValue = value;
+      }
+    }
+    const majorTickSpacing = overlayRect.width / 10;
+    const hitRadius = Math.max(4, Math.min(8, majorTickSpacing * 0.3));
+    return nearestDistance <= hitRadius ? nearestValue : null;
+  }
+  function bindRangePointerInteraction({
+    window: window2,
+    slider,
+    overlay,
+    getVolumeStep,
+    readSteppedValue,
+    snapValue,
+    applyValue,
+    setExpanded,
+    updateOpacity,
+    collapseIfIdle,
+    onFinish,
+    finishLayout
+  }) {
+    let pointerStartX = 0;
+    let pointerStartY = 0;
+    let pointerStartValue = 0;
+    let pointerMoved = false;
+    let pointerDisplaced = false;
+    let clickSnapHandled = false;
+    let majorTickPressHandled = false;
+    let pointerActive = false;
+    let pointerShiftFine = false;
+    let lastReleaseShiftFine = false;
+    const snapMajorTickPressIfNeeded = (event) => {
+      if (pointerShiftFine || !pointerActive || pointerDisplaced || majorTickPressHandled) return false;
+      const pressedValue = getMajorTickPressValue(slider, event?.clientX ?? pointerStartX, getVolumeStep?.());
+      if (pressedValue === null) return false;
+      majorTickPressHandled = true;
+      clickSnapHandled = true;
+      const currentValue = Number(slider.value) || 0;
+      if (pressedValue !== currentValue) {
+        slider.value = String(pressedValue);
+        applyValue(pressedValue);
+      }
+      return true;
+    };
+    const snapDirectClickIfNeeded = (event) => {
+      if (event?.shiftKey || pointerShiftFine || lastReleaseShiftFine) return;
+      if (snapMajorTickPressIfNeeded(event)) return;
+      const currentValue = Number(slider.value) || 0;
+      if (clickSnapHandled || pointerMoved || currentValue === pointerStartValue) return;
+      const snappedValue = snapValue(currentValue);
+      slider.value = String(snappedValue);
+      applyValue(snappedValue);
+      clickSnapHandled = true;
+    };
+    const readPressAwareValue = () => {
+      if (pointerShiftFine || !pointerActive && lastReleaseShiftFine) {
+        const fineValue = clampVolume(Math.round(Number(slider.value) || 0));
+        slider.value = String(fineValue);
+        return fineValue;
+      }
+      const value = readSteppedValue(slider);
+      if (pointerActive && !pointerDisplaced && !majorTickPressHandled) {
+        const pressedValue = getMajorTickPressValue(slider, pointerStartX, getVolumeStep?.());
+        if (pressedValue !== null) {
+          slider.value = String(pressedValue);
+          majorTickPressHandled = true;
+          clickSnapHandled = true;
+          return pressedValue;
+        }
+      }
+      if (pointerActive && !pointerMoved && !clickSnapHandled && value !== pointerStartValue) {
+        clickSnapHandled = true;
+      }
+      return value;
+    };
+    const finish = (event) => {
+      if (!pointerActive) return;
+      const wasDragging = overlay.dataset.tmDragging === "true";
+      if (event?.shiftKey) pointerShiftFine = true;
+      lastReleaseShiftFine = pointerShiftFine;
+      if (event?.type === "pointerup" && wasDragging) snapDirectClickIfNeeded(event);
+      overlay.dataset.tmDragging = "false";
+      pointerActive = false;
+      pointerShiftFine = false;
+      onFinish?.(event, wasDragging);
+      if (finishLayout) {
+        finishLayout();
+        return;
+      }
+      updateOpacity();
+      collapseIfIdle();
+    };
+    const start = (event) => {
+      pointerStartX = event.clientX;
+      pointerStartY = event.clientY;
+      pointerStartValue = Number(slider.value) || 0;
+      pointerMoved = false;
+      pointerDisplaced = false;
+      clickSnapHandled = false;
+      majorTickPressHandled = false;
+      pointerActive = true;
+      pointerShiftFine = Boolean(event.shiftKey);
+      lastReleaseShiftFine = false;
+      overlay.dataset.tmDragging = "true";
+      setExpanded();
+      updateOpacity();
+    };
+    const move = (event) => {
+      if (pointerActive) {
+        pointerShiftFine = Boolean(event.shiftKey);
+      }
+      if (Math.abs(event.clientX - pointerStartX) > 1 || Math.abs(event.clientY - pointerStartY) > 1) {
+        pointerDisplaced = true;
+      }
+      if (Math.abs(event.clientX - pointerStartX) > 3 || Math.abs(event.clientY - pointerStartY) > 3) {
+        pointerMoved = true;
+      }
+    };
+    slider.addEventListener("pointerdown", start);
+    slider.addEventListener("pointermove", move);
+    slider.addEventListener("click", snapDirectClickIfNeeded);
+    window2.addEventListener("pointerup", finish, true);
+    window2.addEventListener("pointercancel", finish, true);
+    window2.addEventListener("blur", finish);
+    return {
+      readPressAwareValue,
+      readCommittedValue() {
+        const value = lastReleaseShiftFine ? clampVolume(Math.round(Number(slider.value) || 0)) : readSteppedValue(slider);
+        lastReleaseShiftFine = false;
+        slider.value = String(value);
+        return value;
+      },
+      dispose() {
+        slider.removeEventListener("pointerdown", start);
+        slider.removeEventListener("pointermove", move);
+        slider.removeEventListener("click", snapDirectClickIfNeeded);
+        window2.removeEventListener("pointerup", finish, true);
+        window2.removeEventListener("pointercancel", finish, true);
+        window2.removeEventListener("blur", finish);
+      }
+    };
   }
 
   // src/shared/options-ui.js
@@ -2783,1875 +4735,271 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     return { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview };
   }
 
-  // src/shared/settings.js
-  var MODES = ["off", "on", "replace-native"];
-  var LOCATIONS = ["controls", "video"];
-  var APPEARANCES = ["new", "classic"];
-  function normalizeChoice(value, choices) {
-    return choices.includes(value) ? value : null;
-  }
-  function normalizeBooleanSetting(value) {
-    if (value === true || value === "true") return true;
-    if (value === false || value === "false") return false;
-    return null;
-  }
-  function normalizeVolumeSliderMode(mode) {
-    return normalizeChoice(mode, MODES);
-  }
-  function normalizeSliderLocation(location) {
-    return normalizeChoice(location, LOCATIONS);
-  }
-  function normalizeVolumeAppearance(appearance) {
-    return normalizeChoice(appearance, APPEARANCES);
-  }
-  function normalizeOpacityPercent(value, fallback) {
-    if (value === null || value === void 0 || value === "") return fallback;
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.min(100, Math.max(0, number));
-  }
-  function normalizeOverlaySizePercent(value, fallback) {
-    if (value === null || value === void 0 || value === "") return fallback;
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.min(200, Math.max(100, number));
-  }
-  function normalizeSliderThicknessPercent(value, fallback) {
-    if (value === null || value === void 0 || value === "") return fallback;
-    const number = Number(value);
-    if (!Number.isFinite(number)) return fallback;
-    return Math.min(125, Math.max(25, number));
-  }
-  function createVolumeSettings({
-    document: document2,
-    window: hostWindow = document2?.defaultView,
-    storage,
-    userSettings,
-    keys,
-    legacyCleanupKeys = [],
-    defaults,
-    overlayId,
-    onPlacementChanged,
-    onModeChanged,
-    onNormalizationChanged = () => {
-    },
-    onExternalChange = () => {
-    },
-    clearExpandedHold,
-    setOverlayExpanded,
-    collapseOverlayIfIdle,
-    ensureOverlay
-  }) {
-    const sessionValues = /* @__PURE__ */ new Map();
-    const pendingSizeFrames = /* @__PURE__ */ new WeakSet();
-    for (const legacyKey of legacyCleanupKeys) {
-      try {
-        storage?.removeItem?.(legacyKey);
-      } catch {
-      }
-    }
-    const read = (key) => {
-      const cached = sessionValues.get(key);
-      if (cached?.unsaved) {
-        return cached.value;
-      }
-      try {
-        const value = storage.getItem(key);
-        sessionValues.set(key, { value, unsaved: false });
-        return value;
-      } catch {
-        return cached?.value ?? null;
-      }
-    };
-    const write = (key, value) => {
-      const cached = { value, unsaved: true };
-      sessionValues.set(key, cached);
-      try {
-        if (value === null) {
-          storage.removeItem(key);
-        } else {
-          storage.setItem(key, value);
-        }
-        cached.unsaved = false;
-      } catch {
-      }
-    };
-    const remove = (key) => write(key, null);
-    const getOverlay = () => ensureOverlay?.() || document2.getElementById(overlayId);
-    function getSavedVolumeSliderMode() {
-      return normalizeVolumeSliderMode(read(keys.mode)) || "on";
-    }
-    function getVolumeSliderMode() {
-      return normalizeVolumeSliderMode(userSettings.volumeSliderMode) || getSavedVolumeSliderMode();
-    }
-    function getSliderLocation() {
-      return normalizeSliderLocation(userSettings.sliderLocation) || normalizeSliderLocation(read(keys.location)) || "controls";
-    }
-    const isSliderOnVideo = () => getSliderLocation() === "video";
-    function getVolumeAppearance() {
-      return normalizeVolumeAppearance(userSettings.volumeAppearance) || normalizeVolumeAppearance(read(keys.appearance)) || "new";
-    }
-    function updateOverlayAppearance(overlay) {
-      if (!overlay) return;
-      const appearance = getVolumeAppearance();
-      const classic = appearance === "classic";
-      overlay.dataset.tmAppearance = appearance;
-      overlay.classList.toggle("tm-volume-appearance-classic", classic);
-      overlay.classList.toggle("tm-volume-appearance-new", !classic);
-      const topRow = overlay.querySelector?.(".tm-volume-top-row");
-      if (topRow) topRow.style.width = classic ? "96px" : "50px";
-      const arcTrack = overlay.querySelector?.(".tm-volume-arc-track");
-      if (arcTrack) {
-        arcTrack.setAttribute("r", classic ? "13" : "14.5");
-        arcTrack.setAttribute("stroke-width", classic ? "4" : "3");
-        if (classic) {
-          arcTrack.setAttribute("stroke-dasharray", "100 100");
-          arcTrack.setAttribute("pathLength", "100");
-        } else {
-          arcTrack.removeAttribute("stroke-dasharray");
-          arcTrack.removeAttribute("pathLength");
-        }
-      }
-      const arc = overlay.querySelector?.(".tm-volume-arc");
-      if (arc) {
-        arc.setAttribute("r", classic ? "13" : "14.5");
-        arc.setAttribute("stroke-width", classic ? "4" : "3");
-      }
-      const label = overlay.querySelector?.("#tm-volume-slider-value");
-      if (!label) return;
-      Object.assign(label.style, classic ? {
-        left: "36px",
-        top: "50%",
-        width: "58px",
-        height: "auto",
-        overflow: "visible",
-        clipPath: "none",
-        transform: "translateY(-50%)",
-        whiteSpace: "nowrap"
-      } : {
-        left: "0",
-        top: "0",
-        width: "1px",
-        height: "1px",
-        overflow: "hidden",
-        clipPath: "inset(50%)",
-        transform: "none",
-        whiteSpace: "nowrap"
-      });
-    }
-    function setVolumeAppearance(appearance) {
-      write(keys.appearance, normalizeVolumeAppearance(appearance) || "new");
-      updateOverlayAppearance(getOverlay());
-    }
-    function setSliderLocation(location) {
-      write(keys.location, normalizeSliderLocation(location) || "controls");
-      onPlacementChanged();
-    }
-    function getSavedVolumeStep() {
-      const savedStep = normalizeVolumeStep(read(keys.step));
-      if (savedStep) return savedStep;
-      return normalizeBooleanSetting(read(keys.legacySnap)) === true ? 5 : 1;
-    }
-    function getVolumeStep() {
-      const override = normalizeVolumeStep(userSettings.volumeStep);
-      if (override) return override;
-      const legacyOverride = normalizeBooleanSetting(userSettings.snapToFive);
-      if (legacyOverride !== null) return legacyOverride ? 5 : 1;
-      return getSavedVolumeStep();
-    }
-    function updateVolumeStepUi(overlay) {
-      if (!overlay) return;
-      const step = getVolumeStep();
-      const slider = overlay.querySelector?.("#tm-volume-slider-range");
-      if (slider) {
-        slider.dataset.tmVolumeStep = String(step);
-      }
-      overlay.querySelector?.(".tm-slider-ticks")?._tmSliderTicksPopulate?.();
-    }
-    function setVolumeStep(step) {
-      write(keys.step, String(normalizeVolumeStep(step) || 1));
-      if (keys.legacySnap) remove(keys.legacySnap);
-      updateVolumeStepUi(getOverlay());
-    }
-    function isNormalizationEnabled() {
-      return normalizeBooleanSetting(userSettings.normalizeVolume) ?? read(keys.normalization) === "true";
-    }
-    function setNormalizationEnabled(enabled) {
-      write(keys.normalization, enabled ? "true" : "false");
-      onNormalizationChanged();
-    }
-    function isNormalizationBoostEnabled() {
-      const override = normalizeBooleanSetting(userSettings.normalizeBoostQuiet);
-      if (override !== null) return override;
-      if (!keys.normalizationBoost) return true;
-      const saved = normalizeBooleanSetting(read(keys.normalizationBoost));
-      return saved ?? true;
-    }
-    function setNormalizationBoostEnabled(enabled) {
-      if (keys.normalizationBoost) write(keys.normalizationBoost, enabled ? "true" : "false");
-      onNormalizationChanged();
-    }
-    function isAlwaysExpandedEnabled() {
-      const override = normalizeBooleanSetting(userSettings.alwaysExpanded);
-      return override ?? read(keys.expanded) === "true";
-    }
-    function setAlwaysExpandedEnabled(enabled) {
-      write(keys.expanded, enabled ? "true" : "false");
-      const overlay = getOverlay();
-      if (!overlay) return;
-      clearExpandedHold(overlay);
-      if (enabled) setOverlayExpanded(overlay, true);
-      else collapseOverlayIfIdle(overlay);
-    }
-    function getSavedOverlayOpacityPercent(focused) {
-      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
-      const setting = focused ? userSettings.overlayOpacityFocused : userSettings.overlayOpacityUnfocused;
-      if (setting !== "saved") return normalizeOpacityPercent(setting, fallback);
-      return normalizeOpacityPercent(read(focused ? keys.activeOpacity : keys.idleOpacity), fallback);
-    }
-    function updateOverlayOpacity(overlay) {
-      if (!overlay) return;
-      overlay.style.opacity = isSliderOnVideo() ? String(getSavedOverlayOpacityPercent(isOverlayInteractionFocused(overlay)) / 100) : "1";
-      updateOverlaySize(overlay);
-    }
-    function setSavedOverlayOpacityPercent(focused, value) {
-      const fallback = focused ? defaults.activeOpacity : defaults.idleOpacity;
-      write(focused ? keys.activeOpacity : keys.idleOpacity, String(normalizeOpacityPercent(value, fallback)));
-      updateOverlayOpacity(getOverlay());
-    }
-    function resetSavedOverlayOpacityPercent(focused) {
-      remove(focused ? keys.activeOpacity : keys.idleOpacity);
-      updateOverlayOpacity(getOverlay());
-    }
-    function getSavedOverlaySizePercent() {
-      if (userSettings.overlaySize !== "saved") {
-        return normalizeOverlaySizePercent(userSettings.overlaySize, defaults.overlaySize);
-      }
-      return normalizeOverlaySizePercent(read(keys.overlaySize), defaults.overlaySize);
-    }
-    function updateOverlaySize(overlay) {
-      if (!overlay) return;
-      const scale = isSliderOnVideo() ? getSavedOverlaySizePercent() / 100 : 1;
-      overlay.style.setProperty("--tm-overlay-scale", String(scale));
-      syncOverlayTicks(overlay);
-      const view = overlay.ownerDocument?.defaultView;
-      if (view?.requestAnimationFrame && !pendingSizeFrames.has(overlay)) {
-        pendingSizeFrames.add(overlay);
-        view.requestAnimationFrame(() => {
-          pendingSizeFrames.delete(overlay);
-          if (overlay.isConnected) syncOverlayTicks(overlay);
-        });
-      }
-    }
-    function syncOverlayTicks(overlay) {
-      overlay?.querySelector?.(".tm-slider-ticks")?._tmSliderTicksSync?.();
-    }
-    function setSavedOverlaySizePercent(value) {
-      write(keys.overlaySize, String(normalizeOverlaySizePercent(value, defaults.overlaySize)));
-      updateOverlaySize(getOverlay());
-    }
-    function resetSavedOverlaySizePercent() {
-      remove(keys.overlaySize);
-      updateOverlaySize(getOverlay());
-    }
-    function getSavedSliderThicknessPercent() {
-      if (userSettings.sliderThickness !== "saved") {
-        return normalizeSliderThicknessPercent(userSettings.sliderThickness, defaults.sliderThickness);
-      }
-      return normalizeSliderThicknessPercent(read(keys.sliderThickness), defaults.sliderThickness);
-    }
-    function updateSliderThickness(overlay) {
-      if (!overlay) return;
-      const pct = getSavedSliderThicknessPercent();
-      const trackPx = pct * 0.11;
-      const thumbPx = Math.min(28, Math.max(14, trackPx * 2));
-      const thickness = `${trackPx.toFixed(2)}px`;
-      const thumbSize = `${thumbPx.toFixed(2)}px`;
-      overlay.style.setProperty("--tm-visual-track-h", thickness);
-      overlay.style.setProperty("--tm-thumb-size", thumbSize);
-      overlay.querySelectorAll?.(".tm-volume-slider-row").forEach((row) => {
-        row.style.setProperty("--tm-visual-track-h", thickness);
-        row.style.setProperty("--tm-thumb-size", thumbSize);
-      });
-      syncOverlayTicks(overlay);
-    }
-    function restoreOverlayPreview(overlay) {
-      if (!overlay) return;
-      delete overlay.dataset.tmOptionsPreview;
-      if (isAlwaysExpandedEnabled()) setOverlayExpanded(overlay, true, true);
-      else collapseOverlayIfIdle(overlay);
-      updateOverlayOpacity(overlay);
-    }
-    function setSavedSliderThicknessPercent(value) {
-      write(keys.sliderThickness, String(normalizeSliderThicknessPercent(value, defaults.sliderThickness)));
-      updateSliderThickness(getOverlay());
-    }
-    function resetSavedSliderThicknessPercent() {
-      remove(keys.sliderThickness);
-      updateSliderThickness(getOverlay());
-    }
-    function beginThicknessSliderPreview() {
-      const overlay = getOverlay();
-      if (!overlay || isAlwaysExpandedEnabled()) return;
-      overlay.dataset.tmOptionsPreview = "thickness";
-      clearExpandedHold(overlay);
-      setOverlayExpanded(overlay, true, true);
-      updateOverlayOpacity(overlay);
-    }
-    function endThicknessSliderPreview() {
-      const overlay = document2.getElementById(overlayId);
-      if (overlay?.dataset.tmOptionsPreview !== "thickness") return;
-      restoreOverlayPreview(overlay);
-    }
-    function beginSizeSliderPreview() {
-      const overlay = getOverlay();
-      if (!overlay || isAlwaysExpandedEnabled()) return;
-      overlay.dataset.tmOptionsPreview = "size";
-      clearExpandedHold(overlay);
-      setOverlayExpanded(overlay, true, true);
-      updateOverlayOpacity(overlay);
-    }
-    function endSizeSliderPreview() {
-      const overlay = document2.getElementById(overlayId);
-      if (overlay?.dataset.tmOptionsPreview !== "size") return;
-      restoreOverlayPreview(overlay);
-    }
-    function beginOpacitySliderPreview(focused) {
-      const overlay = getOverlay();
-      if (!overlay) return;
-      overlay.dataset.tmOptionsPreview = focused ? "opacity-active" : "opacity-idle";
-      clearExpandedHold(overlay);
-      setOverlayExpanded(overlay, focused, true, focused ? {} : { ignoreAlwaysExpanded: true });
-      updateOverlayOpacity(overlay);
-    }
-    function endOpacitySliderPreview() {
-      const overlay = document2.getElementById(overlayId);
-      if (!overlay?.dataset.tmOptionsPreview?.startsWith("opacity-")) return;
-      restoreOverlayPreview(overlay);
-    }
-    function isOverlayInteractionFocused(overlay) {
-      return overlay?.dataset.tmOptionsPreview === "thickness" || overlay?.dataset.tmOptionsPreview === "size" || overlay?.dataset.tmOptionsPreview === "opacity-active" || overlay?.dataset.tmDragging === "true" || overlay?.dataset.tmHovering === "true" || overlay?.matches?.(":hover") || overlay?.contains?.(document2.activeElement) && document2.activeElement.matches(":focus-visible");
-    }
-    function syncFromStorage(changedKey = null) {
-      const watchedKeys = new Set(Object.values(keys).filter(Boolean));
-      if (changedKey !== null && !watchedKeys.has(changedKey)) return;
-      if (changedKey === null) {
-        for (const key of watchedKeys) {
-          if (!sessionValues.get(key)?.unsaved) sessionValues.delete(key);
-        }
-      } else if (!sessionValues.get(changedKey)?.unsaved) {
-        sessionValues.delete(changedKey);
-      }
-      const overlay = document2.getElementById(overlayId);
-      if (changedKey === null || changedKey === keys.mode) {
-        onModeChanged?.(getVolumeSliderMode());
-      }
-      if (changedKey === null || changedKey === keys.location) {
-        onPlacementChanged?.();
-      }
-      if (changedKey === null || changedKey === keys.appearance) {
-        updateOverlayAppearance(overlay || document2.getElementById(overlayId));
-      }
-      if (changedKey === null || changedKey === keys.step || changedKey === keys.legacySnap) {
-        updateVolumeStepUi(overlay || document2.getElementById(overlayId));
-      }
-      if (changedKey === null || changedKey === keys.expanded) {
-        const target = overlay || document2.getElementById(overlayId);
-        if (target) {
-          clearExpandedHold?.(target);
-          if (isAlwaysExpandedEnabled()) setOverlayExpanded?.(target, true);
-          else collapseOverlayIfIdle?.(target);
-        }
-      }
-      if (changedKey === null || changedKey === keys.idleOpacity || changedKey === keys.activeOpacity) {
-        updateOverlayOpacity(overlay || document2.getElementById(overlayId));
-      }
-      if (changedKey === null || changedKey === keys.overlaySize) {
-        updateOverlaySize(overlay || document2.getElementById(overlayId));
-      }
-      if (changedKey === null || changedKey === keys.sliderThickness) {
-        updateSliderThickness(overlay || document2.getElementById(overlayId));
-      }
-      if (changedKey === null || changedKey === keys.normalization || changedKey === keys.normalizationBoost) {
-        onNormalizationChanged?.();
-      }
-      onExternalChange?.(changedKey);
-    }
-    if (hostWindow?.addEventListener) {
-      hostWindow.addEventListener("storage", (event) => {
-        if (storage && event.storageArea && event.storageArea !== storage) return;
-        syncFromStorage(event.key ?? null);
-      });
-    }
-    function setVolumeSliderMode(mode) {
-      const normalizedMode = normalizeVolumeSliderMode(mode) || "on";
-      write(keys.mode, normalizedMode);
-      onModeChanged(normalizedMode);
-    }
-    const isOverlayEnabled = () => getVolumeSliderMode() !== "off";
-    const isNativeVolumeReplacementEnabled = () => getVolumeSliderMode() === "replace-native";
+  // src/shared/platform-controller.js
+  var SHARED_IDS = Object.freeze({
+    overlayId: "tm-volume-slider-overlay",
+    sliderId: "tm-volume-slider-range",
+    valueLabelId: "tm-volume-slider-value",
+    optionsStyleId: "tm-volume-options-style",
+    optionsButtonId: "tm-volume-options-button",
+    optionsPopupId: "tm-volume-options-popup"
+  });
+  var SHARED_DEFAULTS = Object.freeze({
+    idleOpacity: 45,
+    activeOpacity: 95,
+    overlaySize: 100,
+    sliderThickness: 75
+  });
+  function createPlatformStorageConfig(prefix) {
     return {
-      isNormalizationEnabled,
-      setNormalizationEnabled,
-      isNormalizationBoostEnabled,
-      setNormalizationBoostEnabled,
-      getVolumeSliderMode,
-      isSliderOnVideo,
-      setSliderLocation,
-      getVolumeAppearance,
-      setVolumeAppearance,
-      updateOverlayAppearance,
-      getVolumeStep,
-      setVolumeStep,
-      isAlwaysExpandedEnabled,
-      setAlwaysExpandedEnabled,
-      getSavedOverlayOpacityPercent,
-      setSavedOverlayOpacityPercent,
-      resetSavedOverlayOpacityPercent,
-      getSavedOverlaySizePercent,
-      setSavedOverlaySizePercent,
-      resetSavedOverlaySizePercent,
-      getSavedSliderThicknessPercent,
-      setSavedSliderThicknessPercent,
-      resetSavedSliderThicknessPercent,
-      beginThicknessSliderPreview,
-      endThicknessSliderPreview,
-      beginSizeSliderPreview,
-      endSizeSliderPreview,
-      beginOpacitySliderPreview,
-      endOpacitySliderPreview,
-      updateSliderThickness,
-      isOverlayInteractionFocused,
-      updateOverlayOpacity,
-      setVolumeSliderMode,
-      isOverlayEnabled,
-      isNativeVolumeReplacementEnabled,
-      syncFromStorage
+      volumeKey: `tm-${prefix}-volume`,
+      muteKey: `tm-${prefix}-muted`,
+      keys: {
+        normalization: `tm-${prefix}-volume-slider-normalization`,
+        normalizationBoost: `tm-${prefix}-volume-slider-normalization-boost`,
+        mode: `tm-${prefix}-volume-slider-mode`,
+        location: `tm-${prefix}-volume-slider-location`,
+        step: `tm-${prefix}-volume-slider-step`,
+        legacySnap: `tm-${prefix}-volume-slider-snap-to-5`,
+        expanded: `tm-${prefix}-volume-slider-always-expanded`,
+        idleOpacity: `tm-${prefix}-volume-slider-opacity-idle`,
+        activeOpacity: `tm-${prefix}-volume-slider-opacity-active`,
+        overlaySize: `tm-${prefix}-volume-slider-size`,
+        sliderThickness: `tm-${prefix}-volume-slider-thickness`,
+        appearance: `tm-${prefix}-volume-slider-appearance`
+      },
+      legacyCleanupKeys: [
+        `tm-${prefix}-overlay-enabled`,
+        `tm-${prefix}-volume-slider-replace-placement`
+      ]
     };
   }
-
-  // src/shared/options.js
-  var focusableSelector = [
-    'input:not(:disabled):not([tabindex="-1"])',
-    'button:not(:disabled):not([tabindex="-1"])',
-    'select:not(:disabled):not([tabindex="-1"])',
-    'textarea:not(:disabled):not([tabindex="-1"])',
-    '[tabindex]:not([tabindex="-1"])'
-  ].join(",");
-  function isHiddenFromFocus(element, boundary) {
-    const view = element.ownerDocument?.defaultView;
-    for (let current = element; current; current = current.parentElement) {
-      if (current.hidden || current.getAttribute?.("aria-hidden") === "true") return true;
-      const style = view?.getComputedStyle?.(current);
-      if (style?.display === "none" || style?.visibility === "hidden" || style?.visibility === "collapse") return true;
-      if (current === boundary) break;
-    }
-    return false;
-  }
-  function getOptionsPopupFocusable(popup) {
-    return Array.from(popup.querySelectorAll(focusableSelector)).filter((element) => !isHiddenFromFocus(element, popup));
-  }
-  function bindOptionsPopupKeyboard({ document: document2, popup, closePopup }) {
-    const handler = (event) => {
-      if (event.key === "Escape") {
-        try {
-          if (popup.querySelector("select:open")) return;
-        } catch {
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        closePopup(true);
-        return;
-      }
-      if (event.key !== "Tab") {
-        return;
-      }
-      const focusable = getOptionsPopupFocusable(popup);
-      if (!focusable.length) {
-        return;
-      }
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document2.addEventListener("keydown", handler, true);
-    return () => document2.removeEventListener("keydown", handler, true);
-  }
-  function createOptionsButtonIconSvg(document2) {
-    const namespace = "http://www.w3.org/2000/svg";
-    const svg = document2.createElementNS(namespace, "svg");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("height", "24");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "24");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("focusable", "false");
-    for (const [row, x, y] of [["top", 15, 5], ["middle", 7, 11], ["bottom", 11, 17]]) {
-      const track = document2.createElementNS(namespace, "rect");
-      track.setAttribute("x", "3");
-      track.setAttribute("y", String(y));
-      track.setAttribute("width", "18");
-      track.setAttribute("height", "2");
-      track.setAttribute("fill", "#fff");
-      const handle = document2.createElementNS(namespace, "rect");
-      handle.setAttribute("class", `tm-options-handle tm-options-handle-${row}`);
-      handle.setAttribute("x", String(x));
-      handle.setAttribute("y", String(y - 2));
-      handle.setAttribute("width", "2");
-      handle.setAttribute("height", "6");
-      handle.setAttribute("fill", "#fff");
-      svg.append(track, handle);
-    }
-    return svg;
-  }
-
-  // src/shared/lifecycle.js
-  function createOverlayLifecycle() {
-    let active = null;
+  function createDefaultUserSettings() {
     return {
-      get active() {
-        return active;
-      },
-      owns(root) {
-        return active?.root === root;
-      },
-      set(root, cleanup) {
-        active = { root, cleanup };
-      },
-      dispose() {
-        const owned = active;
-        active = null;
-        if (!owned) return;
-        owned.cleanup();
-        owned.root.remove();
-      }
+      volumeSliderMode: "saved",
+      sliderLocation: "saved",
+      volumeStep: "saved",
+      alwaysExpanded: "saved",
+      overlayOpacityUnfocused: "saved",
+      overlayOpacityFocused: "saved",
+      overlaySize: "saved",
+      sliderThickness: "saved",
+      volumeAppearance: "saved",
+      normalizeVolume: "saved",
+      normalizeBoostQuiet: "saved"
     };
   }
-  function createCleanupRegistry() {
-    const cleanups = [];
-    let disposed = false;
-    function add(cleanup) {
-      if (typeof cleanup !== "function") return cleanup;
-      if (disposed) cleanup();
-      else cleanups.push(cleanup);
-      return cleanup;
-    }
-    function listen(target, type, handler, options) {
-      target?.addEventListener?.(type, handler, options);
-      add(() => target?.removeEventListener?.(type, handler, options));
-      return handler;
-    }
-    function dispose() {
-      if (disposed) return;
-      disposed = true;
-      for (let index = cleanups.length - 1; index >= 0; index -= 1) {
-        cleanups[index]();
-      }
-      cleanups.length = 0;
-    }
-    return { add, listen, dispose, get disposed() {
-      return disposed;
-    } };
+  function mutationAddsVideo(mutations) {
+    return mutations.some(
+      (mutation) => Array.from(mutation.addedNodes).some(
+        (node) => node.nodeType === 1 && (node.tagName === "VIDEO" || Boolean(node.querySelector?.("video")))
+      )
+    );
   }
-  function createVideoLocator(document2, window2) {
-    let cachedVideo = null;
-    function getVideoElement() {
-      if (cachedVideo?.isConnected) return cachedVideo;
-      const videos = document2.querySelectorAll("video");
-      if (!videos.length) {
-        cachedVideo = null;
-        return null;
-      }
-      cachedVideo = [...videos].reduce((largest, video) => {
-        const area = video.clientWidth * video.clientHeight;
-        const largestArea = largest.clientWidth * largest.clientHeight;
-        return area > largestArea ? video : largest;
-      }, videos[0]);
-      return cachedVideo;
-    }
-    function resetVideoElement() {
-      cachedVideo = null;
-    }
-    function ensurePlayerPositioning(player) {
-      if (player && window2.getComputedStyle(player).position === "static") player.style.position = "relative";
-    }
-    return { getVideoElement, resetVideoElement, ensurePlayerPositioning };
-  }
-
-  // src/shared/options-styles.js
-  var OPTIONS_STYLE_TEMPLATE = String.raw`
-            #{{optionsButtonId}} {
-                opacity: 0.94;
-            }
-            #{{optionsButtonId}}:hover,
-            #{{optionsButtonId}}:focus-visible,
-            #{{optionsButtonId}}[aria-expanded="true"] {
-                opacity: 1;
-            }
-            #{{optionsButtonId}}[data-tm-volume-mode="off"] svg {
-                opacity: 0.58;
-            }
-            #{{optionsButtonId}} svg {
-                display: block;
-                height: {{optionsIconSize}};
-                width: {{optionsIconSize}};
-            }
-            #{{optionsButtonId}} .tm-options-handle {
-                transform: translateX(0);
-                transition: transform 180ms cubic-bezier(0.2, 0, 0.2, 1);
-            }
-            #{{optionsButtonId}}[aria-expanded="true"] .tm-options-handle-top {
-                transform: translateX(-8px);
-            }
-            #{{optionsButtonId}}[aria-expanded="true"] .tm-options-handle-middle {
-                transform: translateX(8px);
-            }
-            #{{optionsButtonId}}[aria-expanded="true"] .tm-options-handle-bottom {
-                transform: translateX(-6px);
-            }
-            @media (prefers-reduced-motion: reduce) {
-                #{{optionsButtonId}} .tm-options-handle { transition: none; }
-            }
-            #{{optionsPopupId}} {
-                background: rgba(18, 18, 18, 0.97);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 8px;
-                box-shadow: 0 8px 32px rgba(0, 0, 0, 0.48);
-                color: #fff;
-                display: flex;
-                flex-direction: column;
-                font-family: Arial, sans-serif;
-                font-size: 14px;
-                line-height: 1;
-                max-height: 70vh;
-                max-width: calc(100vw - 16px);
-                min-width: 288px;
-                outline: none;
-                overflow: hidden;
-                position: absolute;
-                user-select: none;
-                width: 320px;
-                z-index: 10001;
-            }
-            #{{optionsPopupId}},
-            #{{optionsPopupId}} * {
-                box-sizing: border-box;
-            }
-            #{{optionsPopupId}} button {
-                -webkit-appearance: none;
-                appearance: none;
-                font-family: inherit;
-                letter-spacing: normal;
-                margin: 0;
-                text-transform: none;
-            }
-            #{{optionsPopupId}} .tm-volume-options-button-label {
-                display: block;
-                font-size: 14px;
-                font-weight: 400;
-                min-width: 0;
-            }
-            #{{optionsPopupId}}[hidden] {
-                display: none;
-            }
-            #{{optionsPopupId}} [hidden] {
-                display: none !important;
-            }
-            #{{optionsPopupId}} .tm-volume-options-mode {
-                align-items: center;
-                display: flex;
-                flex-shrink: 0;
-                justify-content: space-between;
-                gap: 12px;
-                padding: 8px 16px 10px;
-                line-height: 20px;
-            }
-            #{{optionsPopupId}} select {
-                -webkit-appearance: none;
-                appearance: none;
-                background-color: rgba(255, 255, 255, 0.08);
-                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 4.5 3 3 3-3' fill='none' stroke='%23fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-                background-position: right 12px center;
-                background-repeat: no-repeat;
-                background-size: 12px 12px;
-                border: 0;
-                border-radius: 6px;
-                color: #fff;
-                color-scheme: dark;
-                cursor: pointer;
-                font: inherit;
-                line-height: 20px;
-                outline: none;
-                padding: 7px 32px 7px 10px;
-                width: 176px;
-            }
-            #{{optionsPopupId}} select:open {
-                background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m3 7.5 3-3 3 3' fill='none' stroke='%23fff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-            }
-            #{{optionsPopupId}} select:focus-visible {
-                background-color: rgba(255, 255, 255, 0.16);
-            }
-            #{{optionsPopupId}} select option {
-                background-color: #242424;
-                color: #fff;
-            }
-            #{{optionsPopupId}} .tm-volume-options-tabs {
-                border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-                display: grid;
-                flex-shrink: 0;
-                grid-template-columns: 1fr 1fr;
-                padding: 0 16px;
-            }
-            #{{optionsPopupId}} .tm-volume-options-tab {
-                background: transparent;
-                border: 0;
-                color: rgba(255, 255, 255, 0.65);
-                cursor: pointer;
-                display: grid;
-                padding: 11px 0;
-                place-items: center;
-            }
-            #{{optionsPopupId}} .tm-volume-options-tab[aria-selected="true"] {
-                box-shadow: inset 0 -2px {{accentDark}};
-                color: #fff;
-            }
-            #{{optionsPopupId}} .tm-volume-options-tab:hover {
-                color: #fff;
-            }
-            #{{optionsPopupId}} :is(button, input):focus-visible {
-                outline: 2px solid {{accentDark}};
-                outline-offset: -2px;
-            }
-            #{{optionsPopupId}} .tm-volume-options-normalization-feedback {
-                background: rgba(255, 255, 255, 0.05);
-                border: 1px solid rgba(255, 255, 255, 0.09);
-                border-radius: 6px;
-                margin-top: 6px;
-                padding: 8px 10px;
-            }
-            #{{optionsPopupId}} #tm-volume-options-normalization-status {
-                color: rgba(255, 255, 255, 0.9);
-                margin: 0;
-            }
-            #{{optionsPopupId}} #tm-volume-options-normalization-status::before {
-                background: rgba(255, 255, 255, 0.45);
-                border-radius: 50%;
-                content: '';
-                display: inline-block;
-                height: 6px;
-                margin-right: 7px;
-                vertical-align: 1px;
-                width: 6px;
-            }
-            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="active"]::before {
-                background: #60cf83;
-            }
-            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="warning"]::before {
-                background: #f0b429;
-            }
-            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="error"]::before {
-                background: #e85d5d;
-            }
-            #{{optionsPopupId}} #tm-volume-options-normalization-details {
-                white-space: pre-line;
-            }
-            #{{optionsPopupId}} .tm-volume-options-step-setting {
-                margin-top: 14px;
-            }
-            #{{optionsPopupId}} .tm-volume-options-step-setting .tm-volume-options-section-label {
-                color: rgba(255, 255, 255, 0.75);
-                font-size: 12px;
-                font-weight: 400;
-                margin-bottom: 8px;
-            }
-            #{{optionsPopupId}} .tm-volume-options-appearance-hint {
-                padding: 8px 16px 0;
-            }
-{{platformOptionsCss}}
-            .tm-volume-options-header {
-                align-items: center;
-                display: flex;
-                flex-shrink: 0;
-                padding: 10px 16px 4px;
-            }
-            .tm-volume-options-title {
-                color: #fff;
-                font-size: 15px;
-                font-weight: 600;
-                line-height: 20px;
-            }
-            .tm-volume-options-body {
-                flex: 1 1 auto;
-                min-height: 0;
-                overflow-x: hidden;
-                overflow-y: auto;
-                overscroll-behavior: contain;
-                padding: 10px 0 8px;
-                scrollbar-color: rgba(255, 255, 255, 0.34) rgba(255, 255, 255, 0.08);
-                scrollbar-width: thin;
-            }
-            .tm-volume-options-body::-webkit-scrollbar {
-                width: 8px;
-            }
-            .tm-volume-options-body::-webkit-scrollbar-track {
-                background: rgba(255, 255, 255, 0.06);
-                border-radius: 4px;
-            }
-            .tm-volume-options-body::-webkit-scrollbar-thumb {
-                background: rgba(255, 255, 255, 0.28);
-                background-clip: padding-box;
-                border: 2px solid transparent;
-                border-radius: 4px;
-            }
-            .tm-volume-options-body::-webkit-scrollbar-thumb:hover {
-                background: rgba(255, 255, 255, 0.42);
-                background-clip: padding-box;
-            }
-            .tm-volume-options-section {
-                padding: 10px 16px;
-            }
-            .tm-volume-options-section:first-child {
-                padding-top: 0;
-            }
-            .tm-volume-options-section:last-child {
-                padding-bottom: 0;
-            }
-            .tm-volume-options-section + .tm-volume-options-section {
-                border-top: 1px solid rgba(255, 255, 255, 0.08);
-                padding-top: 12px;
-            }
-            .tm-volume-options-section-label {
-                color: #fff;
-                font-size: 14px;
-                font-weight: 600;
-                line-height: 20px;
-                margin: 0 0 10px;
-            }
-            .tm-volume-options-checklist {
-                display: flex;
-                flex-direction: column;
-            }
-            #{{optionsPopupId}} .tm-volume-options-help {
-                color: rgba(255, 255, 255, 0.7);
-                font-size: 12px;
-                line-height: 1.4;
-                margin: 6px 0 0;
-                white-space: normal;
-            }
-            #{{optionsPopupId}} .tm-volume-options-checklist .tm-volume-options-row {
-                align-items: center;
-                column-gap: 12px;
-                display: grid;
-                grid-template-columns: 1fr 32px;
-                justify-content: stretch;
-                margin: 0 -8px;
-                min-height: 36px;
-                padding: 5px 8px;
-                width: calc(100% + 16px);
-            }
-            .tm-volume-options-checklist .tm-volume-options-row > .tm-volume-options-button-label {
-                justify-self: start;
-                min-width: 0;
-            }
-            .tm-volume-options-checklist .tm-volume-options-checkbox {
-                justify-self: end;
-            }
-            .tm-volume-options-row {
-                align-items: center;
-                background: transparent;
-                border: 0;
-                border-radius: 6px;
-                color: #fff;
-                cursor: pointer;
-                display: flex;
-                font-size: 13px;
-                font-weight: 400;
-                line-height: 18px;
-                min-height: 34px;
-                padding: 7px 8px;
-                text-align: left;
-                transition: background 0.12s ease;
-            }
-            .tm-volume-options-row > .tm-volume-options-button-label {
-                display: block;
-                line-height: 18px;
-            }
-            .tm-volume-options-row:hover,
-            .tm-volume-options-row:focus-visible {
-                background: rgba(255, 255, 255, 0.08);
-                outline: none;
-            }
-            .tm-volume-options-row:disabled {
-                cursor: not-allowed;
-                opacity: 0.45;
-            }
-            .tm-volume-options-checkbox {
-                background: rgba(255, 255, 255, 0.22);
-                border: 0;
-                border-radius: 10px;
-                display: block;
-                flex-shrink: 0;
-                height: 18px;
-                position: relative;
-                width: 32px;
-            }
-            .tm-volume-options-checkbox::after {
-                background: #fff;
-                border-radius: 50%;
-                content: '';
-                height: 14px;
-                left: 2px;
-                position: absolute;
-                top: 2px;
-                width: 14px;
-            }
-            .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox {
-                background: {{accentDark}};
-            }
-            .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox::after {
-                left: 16px;
-            }
-            .tm-volume-options-section-label + * {
-                padding-top: 2px;
-            }
-            .tm-volume-options-segment {
-                display: flex;
-                gap: 8px;
-                width: 100%;
-            }
-            .tm-volume-options-segment .tm-volume-options-radio {
-                background: rgba(255, 255, 255, 0.08);
-                border: 1px solid rgba(255, 255, 255, 0.14);
-            }
-            .tm-volume-options-segment .tm-volume-options-radio:hover,
-            .tm-volume-options-segment .tm-volume-options-radio:focus-visible {
-                background: rgba(255, 255, 255, 0.14);
-                border-color: rgba(255, 255, 255, 0.2);
-            }
-            .tm-volume-options-radio {
-                align-items: center;
-                background: transparent;
-                border: 0;
-                border-radius: 6px;
-                color: rgba(255, 255, 255, 0.82);
-                cursor: pointer;
-                display: grid;
-                flex: 1 1 0;
-                font-size: 12px;
-                font-weight: 600;
-                line-height: 16px;
-                min-height: 34px;
-                min-width: 0;
-                padding: 0 10px;
-                place-items: center;
-                text-align: center;
-                transition: background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
-            }
-            .tm-volume-options-radio > .tm-volume-options-button-label {
-                line-height: 16px;
-                max-width: 100%;
-                text-align: center;
-                width: 100%;
-            }
-            .tm-volume-options-radio:hover,
-            .tm-volume-options-radio:focus-visible {
-                background: rgba(255, 255, 255, 0.1);
-                outline: none;
-            }
-            .tm-volume-options-radio[aria-checked="true"] {
-                background: {{accentDark}};
-                border-color: {{accentDark}};
-                box-shadow: none;
-                color: #fff;
-                text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-            }
-            .tm-volume-options-opacity-row {
-                display: flex;
-                flex-direction: column;
-                gap: 6px;
-            }
-            .tm-volume-options-section-label + .tm-volume-options-opacity-row {
-                margin-top: 2px;
-            }
-            .tm-volume-options-opacity-row + .tm-volume-options-opacity-row {
-                margin-top: 12px;
-            }
-            .tm-volume-options-opacity-label-group {
-                align-items: baseline;
-                display: flex;
-                gap: 6px;
-                min-width: 0;
-            }
-            .tm-volume-options-opacity-name {
-                color: #fff;
-                font-size: 13px;
-                line-height: 18px;
-            }
-            .tm-volume-options-opacity-value {
-                color: rgba(255, 255, 255, 0.65);
-                font-size: 12px;
-                line-height: 18px;
-            }
-            .tm-volume-options-opacity-controls {
-                align-items: center;
-                display: flex;
-                gap: 12px;
-            }
-            .tm-volume-options-opacity-reset {
-                align-items: center;
-                background: rgba(255, 255, 255, 0.12);
-                border: 0;
-                border-radius: 6px;
-                color: rgba(255, 255, 255, 0.9);
-                cursor: pointer;
-                display: grid;
-                flex-shrink: 0;
-                font-size: 11px;
-                font-weight: 500;
-                height: 28px;
-                line-height: 16px;
-                min-width: 52px;
-                padding: 0 10px;
-                place-items: center;
-                text-align: center;
-            }
-            .tm-volume-options-opacity-reset > .tm-volume-options-button-label {
-                line-height: 16px;
-                text-align: center;
-            }
-            .tm-volume-options-opacity-reset:hover,
-            .tm-volume-options-opacity-reset:focus-visible {
-                background: rgba(255, 255, 255, 0.26);
-            }
-            .tm-volume-options-opacity-slider {
-                -webkit-appearance: none;
-                appearance: none;
-                background: linear-gradient(to right,
-                    rgba(255, 255, 255, 0.92) 0%,
-                    rgba(255, 255, 255, 0.92) var(--tm-opacity-fill, 0%),
-                    rgba(255, 255, 255, 0.22) var(--tm-opacity-fill, 0%),
-                    rgba(255, 255, 255, 0.22) 100%);
-                border-radius: 3px;
-                cursor: pointer;
-                display: block;
-                flex: 1 1 auto;
-                height: 4px;
-                margin: 0;
-                min-width: 0;
-                outline: none;
-                width: 100%;
-            }
-            .tm-volume-options-opacity-slider::-webkit-slider-runnable-track {
-                background: transparent;
-                border: none;
-                height: 4px;
-            }
-            .tm-volume-options-opacity-slider::-moz-range-track {
-                background: transparent;
-                border: none;
-                height: 4px;
-            }
-            .tm-volume-options-opacity-slider::-webkit-slider-thumb {
-                -webkit-appearance: none;
-                appearance: none;
-                background: #fff;
-                border: 0;
-                border-radius: 50%;
-                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
-                cursor: pointer;
-                height: 14px;
-                margin-top: -5px;
-                width: 14px;
-            }
-            .tm-volume-options-opacity-slider::-moz-range-thumb {
-                background: #fff;
-                border: 0;
-                border-radius: 50%;
-                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
-                cursor: pointer;
-                height: 14px;
-                width: 14px;
-            }
-        `;
-  function getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass) {
-    if (platform === "twitch") {
-      return `            #${optionsButtonId}-wrapper {
-                align-items: center;
-                display: inline-flex;
-                flex: 0 0 auto;
-                position: relative;
-            }
-            #${optionsButtonId} {
-                align-items: center;
-                display: inline-flex;
-                justify-content: center;
-            }
-            .tm-volume-options-controls-shell-hold,
-            [data-a-target="player-controls"].tm-volume-options-controls-hold,
-            [data-a-target="player-controls"].tm-volume-options-controls-hold #channel-player {
-                opacity: 1 !important;
-                pointer-events: auto !important;
-                visibility: visible !important;
-            }`;
-    }
-    return `            .tm-volume-options-open .ytp-tooltip {
-                display: none !important;
-            }
-            #movie_player.ytp-autohide:not(.tm-volume-options-controls-hold) .ytp-chrome-bottom,
-            #movie_player.ytp-hide-controls:not(.tm-volume-options-controls-hold) .ytp-chrome-bottom {
-                pointer-events: none !important;
-            }
-            #movie_player.${closeHideControlsClass}:not(.tm-volume-options-controls-hold) .ytp-chrome-bottom {
-                opacity: 0 !important;
-                pointer-events: none !important;
-            }
-            .tm-volume-options-controls-hold .ytp-chrome-bottom {
-                opacity: 1 !important;
-                pointer-events: auto !important;
-                visibility: visible !important;
-            }`;
-  }
-  function installOptionsStyles({
+  function createOptionsPopupController({
     document: document2,
-    platform,
-    styleId,
+    window: window2,
     optionsButtonId,
     optionsPopupId,
-    accentDark,
-    closeHideControlsClass = ""
+    ensureOptionsStyles,
+    ensurePlayerPositioning,
+    getHost,
+    getAnchorBottomPx,
+    beforeOpen,
+    onOpen,
+    onClose,
+    onOutsideClick,
+    optionsUiConfig
   }) {
-    const style = createStyleElement(document2, styleId);
-    if (!style) return;
-    style.textContent = fillStyleTemplate(OPTIONS_STYLE_TEMPLATE, {
-      optionsButtonId,
+    let outsideHandler = null;
+    let keyboardCleanup = null;
+    let repositionHandler = null;
+    let opener = null;
+    const getOptionsPopup = () => document2.getElementById(optionsPopupId);
+    const isOptionsPopupOpen = () => {
+      const popup = getOptionsPopup();
+      return Boolean(popup) && !popup.hasAttribute("hidden");
+    };
+    const {
+      buildOptionsPopup,
+      syncOptionsPopupState,
+      syncNormalizationStatus,
+      stopOptionsPreview
+    } = createOptionsUi({
+      document: document2,
       optionsPopupId,
-      accentDark,
-      optionsIconSize: platform === "twitch" ? "20px" : "24px",
-      platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
+      refreshOptionsPopupState,
+      ...optionsUiConfig
     });
-  }
-
-  // src/shared/slider-styles.js
-  var SLIDER_STYLE_TEMPLATE = String.raw`
-#{{overlayId}} {
-  --tm-pill-min-width: 228px;
-  --tm-pill-zoom-adaptive-width: calc(34vw - 92px);
-  --tm-pill-max-width: 368px;
-  /* Browser zoom reduces the CSS viewport width, so this shrinks the expanded pill before it clips offscreen. */
-  --tm-pill-expanded-width: clamp(var(--tm-pill-min-width), var(--tm-pill-zoom-adaptive-width), var(--tm-pill-max-width));
-  --tm-label-row-width: 50px;
-  --tm-slider-row-offset: 62px;
-  --tm-normalization-accent: {{normalizationAccent}};
-  filter: {{panelDropShadow}};
-}
-{{platformFootprintCss}}
-#{{overlayId}}.tm-volume-appearance-classic {
-  --tm-pill-min-width: 274px;
-  --tm-pill-zoom-adaptive-width: calc(34vw - 46px);
-  --tm-pill-max-width: 414px;
-  --tm-label-row-width: 96px;
-  --tm-slider-row-offset: 108px;
-}{{compactCss}}
-@media (max-width: 320px) {
-  {{smallDefaultSelectors}} {
-    --tm-pill-min-width: 176px;
-    --tm-pill-zoom-adaptive-width: min(216px, calc(64vw - 14px));
-  }
-
-  {{smallClassicSelectors}} {
-    --tm-pill-min-width: 196px;
-    --tm-pill-zoom-adaptive-width: min(262px, calc(64vw + 6px));
-  }
-
-  #{{overlayId}} .tm-volume-slider-row {
-    --tm-active-track-h: 9px;
-    --tm-visual-track-h: 4px;
-    --tm-thumb-size: 18px;
-  }
-}
-
-#{{overlayId}} input[type=range] {
-  -webkit-appearance: none;
-  appearance: none;
-  background: transparent;
-  height: 42px;
-  border: none;
-  border-radius: 999px;
-  box-sizing: border-box;
-  outline: none;
-  position: relative;
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
-  z-index: 2;
-  overflow: visible;
-}
-
-#{{overlayId}} input[type=range]::-webkit-slider-runnable-track {
-  border: none;
-  background: transparent;
-  height: var(--tm-active-track-h, 9px);
-  border-radius: var(--tm-track-radius);
-}
-
-#{{overlayId}} input[type=range]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: var(--tm-thumb-size);
-  height: var(--tm-thumb-size);
-  border-radius: 50%;
-  background: linear-gradient(145deg, #ffffff, #f0f0f0);
-  border: none;
-  cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
-  margin-top: calc((var(--tm-active-track-h, 9px) - var(--tm-thumb-size, 22px)) / 2);
-}
-
-#{{overlayId}} input[type=range]::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
-}
-
-#{{overlayId}} input[type=range]::-webkit-slider-thumb:active {
-  transform: scale(1.05);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-}
-
-#{{overlayId}} input[type=range]::-moz-range-thumb {
-  width: var(--tm-thumb-size);
-  height: var(--tm-thumb-size);
-  border-radius: 50%;
-  background: linear-gradient(145deg, #ffffff, #f0f0f0);
-  border: none;
-  cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-  transition: box-shadow 0.2s ease, transform 0.2s ease;
-}
-
-#{{overlayId}} input[type=range]::-moz-range-thumb:hover {
-  transform: scale(1.15);
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.4);
-}
-
-#{{overlayId}} input[type=range]::-moz-range-thumb:active {
-  transform: scale(1.05);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-}
-
-#{{overlayId}} input[type=range]::-moz-range-track {
-  background: transparent;
-  height: var(--tm-active-track-h, 9px);
-  border-radius: var(--tm-track-radius);
-  border: none;
-  outline: none;
-}
-
-#{{overlayId}} input[type=range]::-moz-range-progress {
-  background: transparent;
-  border: none;
-}
-
-#{{overlayId}} input[type=range]::-moz-focus-outer {
-  border: none;
-  outline: none;
-}
-
-#{{overlayId}} .tm-volume-panel-bg {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  border-radius: inherit;
-  border: none;
-  background: {{panelBackground}};
-  box-sizing: border-box;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  opacity: 1;
-  pointer-events: none;
-  transform: none;
-  transition: none;
-}
-
-#{{overlayId}} .tm-volume-icon-cell {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 40px;
-  height: 40px;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
-  opacity: 1;
-  transition: opacity 0.1s ease;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-#{{overlayId}} .tm-volume-icon-cell:focus-visible {
-  outline: 2px solid #fff;
-  outline-offset: -4px;
-  border-radius: 50%;
-}
-
-#{{overlayId}}.tm-normalization-enabled {
-  /* Keep the inset waveform visible at the pill's rounded edge. */
-  overflow: clip !important;
-  overflow-clip-margin: 8px;
-}
-
-#{{overlayId}} .tm-normalization-icon {
-  position: absolute;
-  left: 28px;
-  top: 0;
-  width: 12px;
-  height: 12px;
-  display: block;
-  pointer-events: auto;
-}
-
-#{{overlayId}} .tm-normalization-icon svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-#{{overlayId}} .tm-normalization-icon circle {
-  fill: #17171b;
-  stroke: var(--tm-normalization-accent);
-  stroke-width: 1;
-}
-
-#{{overlayId}} .tm-normalization-icon path {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 1.25;
-  stroke-linecap: round;
-}
-
-#{{overlayId}} .tm-normalization-icon[hidden] {
-  display: none;
-}
-
-#{{overlayId}} .tm-normalization-description {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
-#{{overlayId}} .tm-volume-indicator {
-  position: relative;
-  width: 40px;
-  height: 40px;
-  opacity: 1;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-#{{overlayId}} .tm-volume-indicator svg {
-  display: block;
-  width: 40px;
-  height: 40px;
-  overflow: visible;
-  shape-rendering: geometricPrecision;
-}
-
-#{{overlayId}} .tm-volume-arc-track,
-#{{overlayId}} .tm-volume-arc {
-  shape-rendering: geometricPrecision;
-}
-
-#{{overlayId}} .tm-volume-arc {
-  stroke-linecap: round;
-}
-
-#{{overlayId}} .tm-volume-speaker-icon {
-  color: rgba(255, 255, 255, 0.94);
-  display: none;
-}
-
-#{{overlayId}}.tm-volume-appearance-classic .tm-volume-percent {
-  display: none;
-}
-
-#{{overlayId}}.tm-volume-appearance-classic .tm-volume-indicator[data-volume-icon="muted"] .tm-volume-speaker-muted,
-#{{overlayId}}.tm-volume-appearance-classic .tm-volume-indicator[data-volume-icon="low"] .tm-volume-speaker-low,
-#{{overlayId}}.tm-volume-appearance-classic .tm-volume-indicator[data-volume-icon="high"] .tm-volume-speaker-high {
-  display: block;
-}
-
-#{{overlayId}} .tm-volume-percent {
-  fill: rgba(255, 255, 255, 0.96);
-  font: {{numberFont}};
-  font-variant-numeric: normal;
-  font-feature-settings: normal;
-  font-synthesis: none;
-  letter-spacing: 0;
-  text-shadow: none;
-  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.95));
-  text-rendering: geometricPrecision;
-  user-select: none;
-}
-
-#{{overlayId}} .tm-volume-percent[data-compact] {
-  font-size: {{numberCompactSize}}px;
-  letter-spacing: {{numberCompactSpacing}}px;
-}
-
-#{{overlayId}} .tm-volume-indicator.muted {
-  filter: saturate(0.45);
-  opacity: 0.78;
-}
-
-#{{overlayId}} .tm-volume-controls {
-  position: relative;
-  z-index: 2;
-  opacity: 0;
-  pointer-events: none;
-  visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
-}
-
-#{{overlayId}}.tm-collapsed .tm-volume-controls {
-  opacity: 0;
-  pointer-events: none;
-  visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
-}
-
-#{{overlayId}}.tm-expanded .tm-volume-controls {
-  opacity: 1;
-  pointer-events: auto;
-  visibility: visible;
-  transition: opacity 0.1s ease, visibility 0s linear 0s;
-}
-
-#{{overlayId}} .tm-volume-top-row {
-  flex: 0 0 auto;
-  position: relative;
-  width: var(--tm-label-row-width);
-  height: 40px;
-  box-sizing: border-box;
-  pointer-events: {{topRowPointerEvents}};
-}
-
-#{{overlayId}} #{{valueLabelId}} {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-{{labelVisualCss}}}
-
-#{{overlayId}}.tm-volume-appearance-classic #{{valueLabelId}} {
-  left: 36px;
-  top: 50%;
-  width: 58px;
-  height: auto;
-  overflow: visible;
-  clip-path: none;
-  transform: translateY(-50%);
-}
-
-#{{overlayId}} .tm-volume-slider-row {
-  --tm-active-track-h: 11px;
-  --tm-visual-track-h: 5px;
-  --tm-thumb-size: 22px;
-  --tm-track-radius: calc(var(--tm-visual-track-h, 5px) / 2);
-  flex: 0 0 calc(var(--tm-pill-expanded-width) - var(--tm-slider-row-offset));
-  width: calc(var(--tm-pill-expanded-width) - var(--tm-slider-row-offset));
-  min-width: 0;
-  height: 40px;
-}
-
-#{{overlayId}} .tm-slider-track {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  height: var(--tm-visual-track-h, 5px);
-  border-radius: 999px;
-  overflow: hidden;
-  pointer-events: none;
-  z-index: 0;
-}
-
-#{{overlayId}} .tm-slider-ticks {
-  position: absolute;
-  left: calc(var(--tm-thumb-size, 22px) / 2);
-  right: calc(var(--tm-thumb-size, 22px) / 2);
-  top: 50%;
-  transform: translateY(-50%);
-  height: var(--tm-visual-track-h, 5px);
-  overflow: visible;
-  pointer-events: none;
-  opacity: 1;
-  transition: none;
-  z-index: 1;
-}
-
-#{{overlayId}} .tm-slider-tick {
-  position: absolute;
-  top: 25%;
-  bottom: 25%;
-  width: var(--tm-slider-tick-width, 1px);
-  height: auto;
-  background: rgba(255,255,255,0.18);
-  transform: none;
-}
-
-#{{overlayId}} .tm-slider-tick-major {
-  top: 0;
-  bottom: 0;
-  background: rgba(255,255,255,0.46);
-}
-
-        `;
-  var YOUTUBE_LABEL_VISUAL_CSS = '  font: 500 14px/40px "YouTube Noto", Roboto, Arial, Helvetica, sans-serif;\n  color: #fff;\n  text-align: center;\n  text-shadow: 0 0 2px rgb(0, 0, 0);\n  user-select: none;\n  letter-spacing: 0;\n';
-  function getSliderPlatformStyles(platform, overlayId) {
-    if (platform !== "twitch") {
-      return {
-        platformFootprintCss: `
-#movie_player.ytp-delhi-modern #${overlayId} .tm-volume-panel-bg {
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-}
-`,
-        compactCss: "\n",
-        smallDefaultSelectors: `#${overlayId}`,
-        smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic`,
-        panelBackground: "rgba(8, 13, 15, 0.34)",
-        topRowPointerEvents: "none !important",
-        labelVisualCss: YOUTUBE_LABEL_VISUAL_CSS
-      };
+    function refreshOptionsPopupState() {
+      syncOptionsPopupState(getOptionsPopup());
+    }
+    function ensureOptionsPopup() {
+      const host = getHost();
+      if (!host) return null;
+      let popup = getOptionsPopup();
+      if (!popup || !popup.isConnected) {
+        closeVolumeOptionsPopup();
+        popup?.remove();
+        popup = buildOptionsPopup();
+        ensurePlayerPositioning(host);
+        host.appendChild(popup);
+      }
+      return popup;
+    }
+    function positionOptionsPopup(popup, resetScroll = false) {
+      const btn = document2.getElementById(optionsButtonId);
+      const host = getHost();
+      if (!btn || !host || !popup) return;
+      const hostRect = host.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const bottomPx = getAnchorBottomPx ? getAnchorBottomPx(hostRect, btnRect, host) : hostRect.bottom - btnRect.top + 8;
+      popup.style.right = `${Math.max(8, hostRect.right - btnRect.right)}px`;
+      popup.style.bottom = `${Math.max(8, bottomPx)}px`;
+      popup.style.left = "auto";
+      popup.style.top = "auto";
+      const margin = 8;
+      const viewportHeight = window2.visualViewport?.height ?? window2.innerHeight;
+      const hostHeight = hostRect.height - Math.max(margin, bottomPx) - margin;
+      popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(hostHeight, viewportHeight - margin * 2)))}px`;
+      const body = popup.querySelector(".tm-volume-options-body");
+      if (!body) return;
+      if (resetScroll) body.scrollTop = 0;
+      else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
+    }
+    function openVolumeOptionsPopup() {
+      beforeOpen?.();
+      ensureOptionsStyles();
+      const popup = ensureOptionsPopup();
+      if (!popup) return;
+      opener = document2.activeElement;
+      refreshOptionsPopupState();
+      popup.removeAttribute("hidden");
+      positionOptionsPopup(popup, true);
+      onOpen?.(popup);
+      document2.getElementById(optionsButtonId)?.setAttribute("aria-expanded", "true");
+      popup.focus({ preventScroll: true });
+      if (!outsideHandler) {
+        outsideHandler = (event) => {
+          const btn = document2.getElementById(optionsButtonId);
+          if (popup.contains(event.target) || btn?.contains(event.target)) return;
+          onOutsideClick(event, closeVolumeOptionsPopup);
+        };
+        document2.addEventListener("click", outsideHandler, true);
+      }
+      if (!keyboardCleanup) {
+        keyboardCleanup = bindOptionsPopupKeyboard({ document: document2, popup, closePopup: closeVolumeOptionsPopup });
+      }
+      if (!repositionHandler) {
+        repositionHandler = () => positionOptionsPopup(popup);
+        window2.addEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.addEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.addEventListener("scroll", repositionHandler, true);
+      }
+    }
+    function closeVolumeOptionsPopup(restoreFocus = false) {
+      stopOptionsPreview();
+      const popup = getOptionsPopup();
+      if (popup) {
+        if (popup.contains(document2.activeElement)) document2.activeElement.blur();
+        popup.setAttribute("hidden", "");
+      }
+      onClose?.();
+      document2.getElementById(optionsButtonId)?.setAttribute("aria-expanded", "false");
+      if (outsideHandler) {
+        document2.removeEventListener("click", outsideHandler, true);
+        outsideHandler = null;
+      }
+      keyboardCleanup?.();
+      keyboardCleanup = null;
+      if (repositionHandler) {
+        window2.removeEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.removeEventListener("resize", repositionHandler, true);
+        window2.visualViewport?.removeEventListener("scroll", repositionHandler, true);
+        repositionHandler = null;
+      }
+      if (restoreFocus) {
+        const fallback = document2.getElementById(optionsButtonId);
+        (opener?.isConnected ? opener : fallback)?.focus();
+      }
+      opener = null;
+    }
+    function toggleVolumeOptionsPopup() {
+      if (isOptionsPopupOpen()) closeVolumeOptionsPopup();
+      else openVolumeOptionsPopup();
     }
     return {
-      platformFootprintCss: `
-/* Match Twitch's native control footprint so the custom control does not raise the control row. */
-#${overlayId}.tm-in-controls {
-  height: 32px !important;
-  min-height: 32px !important;
-  overflow: clip !important;
-  overflow-clip-margin: 4px;
-  transform: translateY(0) !important;
-}
-
-#${overlayId}.tm-in-controls .tm-volume-panel-bg {
-  top: -4px;
-  bottom: auto;
-  height: 40px;
-}
-
-#${overlayId}.tm-in-controls .tm-volume-icon-cell {
-  top: -4px;
-  left: 0;
-}
-`,
-      compactCss: `
-
-#${overlayId}.tm-volume-compact-layout {
-  --tm-pill-min-width: 208px;
-  --tm-pill-zoom-adaptive-width: min(252px, calc(64vw - 14px));
-}
-
-#${overlayId}.tm-volume-compact-layout.tm-volume-appearance-classic {
-  --tm-pill-min-width: 228px;
-  --tm-pill-zoom-adaptive-width: min(292px, calc(64vw + 6px));
-}
-
-#${overlayId}.tm-volume-compact-layout .tm-volume-slider-row {
-  --tm-active-track-h: 9px;
-  --tm-visual-track-h: 4px;
-  --tm-thumb-size: 18px;
-}
-`,
-      smallDefaultSelectors: `#${overlayId},
-  #${overlayId}.tm-volume-compact-layout`,
-      smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic,
-  #${overlayId}.tm-volume-compact-layout.tm-volume-appearance-classic`,
-      panelBackground: "rgba(55, 48, 62, 0.34)",
-      topRowPointerEvents: "none",
-      labelVisualCss: ""
+      getOptionsPopup,
+      isOptionsPopupOpen,
+      refreshOptionsPopupState,
+      syncNormalizationStatus,
+      stopOptionsPreview,
+      ensureOptionsPopup,
+      positionOptionsPopup,
+      openVolumeOptionsPopup,
+      closeVolumeOptionsPopup,
+      toggleVolumeOptionsPopup
     };
   }
-  function installVolumeSliderStyles({ document: document2, platform, overlayId, valueLabelId, panelDropShadow }) {
-    const style = createStyleElement(document2, "tm-volume-slider-style");
-    if (!style) return;
-    style.textContent = fillStyleTemplate(SLIDER_STYLE_TEMPLATE, {
-      overlayId,
-      valueLabelId,
-      panelDropShadow,
-      normalizationAccent: platform === "twitch" ? "#a970ff" : "#cc4444",
-      numberFont: `${VOLUME_NUMBER_FONT_WEIGHT} ${VOLUME_NUMBER_FONT_SIZE}px/1 ${VOLUME_NUMBER_FONT_FAMILY}`,
-      numberCompactSize: VOLUME_NUMBER_COMPACT_SIZE,
-      numberCompactSpacing: VOLUME_NUMBER_COMPACT_SPACING,
-      ...getSliderPlatformStyles(platform, overlayId)
-    });
-  }
-
-  // src/shared/slider-interactions.js
-  function createVolumeControlElements({
+  function createAttachObserverController({
     document: document2,
-    overlay,
-    sliderId,
-    valueLabelId,
-    makeVolumeIndicatorSvg,
-    populateSliderTicks,
-    getVolumeStep
-  }) {
-    const iconCell = document2.createElement("button");
-    iconCell.type = "button";
-    iconCell.className = "tm-volume-icon-cell";
-    const indicator = document2.createElement("div");
-    indicator.className = "tm-volume-indicator";
-    indicator.appendChild(makeVolumeIndicatorSvg());
-    iconCell.appendChild(indicator);
-    const normalizationIcon = createNormalizationIcon(document2);
-    const normalizationDescription = document2.createElement("span");
-    normalizationDescription.className = "tm-normalization-description";
-    normalizationDescription.id = `${overlay.id}-normalization-description`;
-    normalizationDescription.textContent = normalizationIcon.dataset.tmTooltip;
-    iconCell.append(normalizationIcon, normalizationDescription);
-    const panelBg = document2.createElement("div");
-    panelBg.className = "tm-volume-panel-bg";
-    const topRow = document2.createElement("div");
-    topRow.className = "tm-volume-controls tm-volume-top-row";
-    const label = document2.createElement("div");
-    label.id = valueLabelId;
-    label.textContent = "100%";
-    topRow.appendChild(label);
-    const sliderWrap = document2.createElement("div");
-    sliderWrap.className = "tm-volume-controls tm-volume-slider-row";
-    Object.assign(sliderWrap.style, {
-      position: "relative",
-      height: "40px",
-      display: "flex",
-      alignItems: "center"
-    });
-    const tickOverlay = document2.createElement("div");
-    tickOverlay.className = "tm-slider-ticks";
-    populateSliderTicks(tickOverlay);
-    const sliderTrack = document2.createElement("div");
-    sliderTrack.className = "tm-slider-track";
-    const slider = document2.createElement("input");
-    slider.id = sliderId;
-    slider.type = "range";
-    slider.min = "0";
-    slider.max = "100";
-    slider.step = "1";
-    slider.dataset.tmVolumeStep = String(getVolumeStep());
-    Object.assign(slider.style, {
-      width: "100%",
-      display: "block",
-      margin: "0",
-      cursor: "pointer"
-    });
-    slider.setAttribute("aria-label", "Volume");
-    slider.setAttribute("aria-describedby", valueLabelId);
-    sliderWrap.append(sliderTrack, slider, tickOverlay);
-    overlay.append(panelBg, iconCell, topRow, sliderWrap);
-    return { iconCell, topRow, label, tickOverlay, slider };
-  }
-  function syncVolumeControl({ slider, label, overlay, value, muted, updateSliderBar, updateVolumeIndicator }) {
-    slider.value = String(value);
-    label.textContent = muted ? "Muted" : `${value}%`;
-    updateSliderBar(slider);
-    updateVolumeIndicator(overlay, value, muted);
-  }
-  function bindWheelVolumeStep({ target, slider, getVolumeStep, beforeApply, applyValue }) {
-    const pixelThreshold = 40;
-    const gestureGapMs = 250;
-    let accumulatedPixels = 0;
-    let lastDirection = 0;
-    let lastTime = 0;
-    const handler = (event) => {
-      if (event.ctrlKey || event.metaKey || event.defaultPrevented || !Number.isFinite(event.deltaY) || event.deltaY === 0) {
-        accumulatedPixels = 0;
-        lastDirection = 0;
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      const direction = event.deltaY < 0 ? 1 : -1;
-      if (direction !== lastDirection || event.timeStamp - lastTime > gestureGapMs) {
-        accumulatedPixels = 0;
-      }
-      lastDirection = direction;
-      lastTime = event.timeStamp;
-      accumulatedPixels += (event.deltaMode || 0) === 0 ? Math.min(Math.abs(event.deltaY), pixelThreshold) : pixelThreshold;
-      if (accumulatedPixels < pixelThreshold) {
-        return;
-      }
-      accumulatedPixels -= pixelThreshold;
-      const currentValue = Number(slider.value) || 0;
-      const step = getVolumeStep();
-      const nextValue = stepVolume(currentValue, direction, step);
-      if (nextValue === currentValue) {
-        return;
-      }
-      beforeApply?.(event, nextValue);
-      slider.value = String(nextValue);
-      applyValue(nextValue);
-    };
-    target.addEventListener("wheel", handler, { passive: false });
-    return () => target.removeEventListener("wheel", handler, { passive: false });
-  }
-  function getMajorTickPressValue(slider, clientX, volumeStep) {
-    if (volumeStep !== 1 && volumeStep !== 2) return null;
-    if (!Number.isFinite(clientX)) return null;
-    const tickOverlay = slider?.parentElement?.querySelector?.(".tm-slider-ticks");
-    const overlayRect = tickOverlay?.getBoundingClientRect?.();
-    if (!overlayRect || !Number.isFinite(overlayRect.width) || overlayRect.width <= 0) return null;
-    const majorTicks = Array.from(tickOverlay.querySelectorAll?.(".tm-slider-tick-major") || []);
-    let nearestValue = null;
-    let nearestDistance = Number.POSITIVE_INFINITY;
-    for (const tick of majorTicks) {
-      const value = Number(tick.dataset?.tmTickPct);
-      const rect = tick.getBoundingClientRect?.();
-      if (!Number.isFinite(value) || !rect) continue;
-      const center = Number(rect.left) + Number(rect.width) / 2;
-      const distance = Math.abs(clientX - center);
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearestValue = value;
-      }
-    }
-    const majorTickSpacing = overlayRect.width / 10;
-    const hitRadius = Math.max(4, Math.min(8, majorTickSpacing * 0.3));
-    return nearestDistance <= hitRadius ? nearestValue : null;
-  }
-  function bindRangePointerInteraction({
     window: window2,
-    slider,
-    overlay,
-    getVolumeStep,
-    readSteppedValue,
-    snapValue,
-    applyValue,
-    setExpanded,
-    updateOpacity,
-    collapseIfIdle,
-    onFinish,
-    finishLayout
+    getRoot,
+    onMutations,
+    onRootAttached,
+    onBootstrapReady,
+    attemptAttach,
+    maxAttempts = 20,
+    retryMs = 500
   }) {
-    let pointerStartX = 0;
-    let pointerStartY = 0;
-    let pointerStartValue = 0;
-    let pointerMoved = false;
-    let pointerDisplaced = false;
-    let clickSnapHandled = false;
-    let majorTickPressHandled = false;
-    let pointerActive = false;
-    const snapMajorTickPressIfNeeded = (event) => {
-      if (!pointerActive || pointerDisplaced || majorTickPressHandled) return false;
-      const pressedValue = getMajorTickPressValue(slider, event?.clientX ?? pointerStartX, getVolumeStep?.());
-      if (pressedValue === null) return false;
-      majorTickPressHandled = true;
-      clickSnapHandled = true;
-      const currentValue = Number(slider.value) || 0;
-      if (pressedValue !== currentValue) {
-        slider.value = String(pressedValue);
-        applyValue(pressedValue);
-      }
-      return true;
-    };
-    const snapDirectClickIfNeeded = (event) => {
-      if (snapMajorTickPressIfNeeded(event)) return;
-      const currentValue = Number(slider.value) || 0;
-      if (clickSnapHandled || pointerMoved || currentValue === pointerStartValue) return;
-      const snappedValue = snapValue(currentValue);
-      slider.value = String(snappedValue);
-      applyValue(snappedValue);
-      clickSnapHandled = true;
-    };
-    const readPressAwareValue = () => {
-      const value = readSteppedValue(slider);
-      if (pointerActive && !pointerDisplaced && !majorTickPressHandled) {
-        const pressedValue = getMajorTickPressValue(slider, pointerStartX, getVolumeStep?.());
-        if (pressedValue !== null) {
-          slider.value = String(pressedValue);
-          majorTickPressHandled = true;
-          clickSnapHandled = true;
-          return pressedValue;
-        }
-      }
-      if (pointerActive && !pointerMoved && !clickSnapHandled && value !== pointerStartValue) {
-        clickSnapHandled = true;
-      }
-      return value;
-    };
-    const finish = (event) => {
-      if (!pointerActive) return;
-      const wasDragging = overlay.dataset.tmDragging === "true";
-      if (event?.type === "pointerup" && wasDragging) snapDirectClickIfNeeded();
-      overlay.dataset.tmDragging = "false";
-      pointerActive = false;
-      onFinish?.(event, wasDragging);
-      if (finishLayout) {
-        finishLayout();
-        return;
-      }
-      updateOpacity();
-      collapseIfIdle();
-    };
-    const start = (event) => {
-      pointerStartX = event.clientX;
-      pointerStartY = event.clientY;
-      pointerStartValue = Number(slider.value) || 0;
-      pointerMoved = false;
-      pointerDisplaced = false;
-      clickSnapHandled = false;
-      majorTickPressHandled = false;
-      pointerActive = true;
-      overlay.dataset.tmDragging = "true";
-      setExpanded();
-      updateOpacity();
-    };
-    const move = (event) => {
-      if (Math.abs(event.clientX - pointerStartX) > 1 || Math.abs(event.clientY - pointerStartY) > 1) {
-        pointerDisplaced = true;
-      }
-      if (Math.abs(event.clientX - pointerStartX) > 3 || Math.abs(event.clientY - pointerStartY) > 3) {
-        pointerMoved = true;
-      }
-    };
-    slider.addEventListener("pointerdown", start);
-    slider.addEventListener("pointermove", move);
-    slider.addEventListener("click", snapDirectClickIfNeeded);
-    window2.addEventListener("pointerup", finish, true);
-    window2.addEventListener("pointercancel", finish, true);
-    window2.addEventListener("blur", finish);
+    let attachObserver = null;
+    let attachObserverTarget = null;
+    let bootstrapObserver = null;
+    function disconnectAttachObserver() {
+      attachObserver?.disconnect();
+      attachObserver = null;
+      attachObserverTarget = null;
+      bootstrapObserver?.disconnect();
+      bootstrapObserver = null;
+    }
+    function ensureAttachObserver() {
+      if (!window2.MutationObserver) return;
+      const root = getRoot();
+      if (!root) return;
+      bootstrapObserver?.disconnect();
+      bootstrapObserver = null;
+      if (attachObserverTarget === root) return;
+      attachObserver?.disconnect();
+      attachObserverTarget = root;
+      attachObserver = new window2.MutationObserver(onMutations);
+      attachObserver.observe(root, { childList: true, subtree: true });
+      onRootAttached?.();
+    }
+    function setupAttachObserver() {
+      if (!window2.MutationObserver) return;
+      ensureAttachObserver();
+      if (attachObserverTarget || bootstrapObserver) return;
+      const bootstrapRoot = document2.body || document2.documentElement;
+      if (!bootstrapRoot) return;
+      bootstrapObserver = new window2.MutationObserver(() => {
+        if (!getRoot()) return;
+        ensureAttachObserver();
+        onBootstrapReady?.();
+      });
+      bootstrapObserver.observe(bootstrapRoot, { childList: true, subtree: true });
+    }
+    function setupInitialAttempts() {
+      const attempt = (count) => {
+        if (attemptAttach() || count >= maxAttempts) return;
+        window2.setTimeout(() => attempt(count + 1), retryMs);
+      };
+      attempt(0);
+    }
     return {
-      readPressAwareValue,
-      dispose() {
-        slider.removeEventListener("pointerdown", start);
-        slider.removeEventListener("pointermove", move);
-        slider.removeEventListener("click", snapDirectClickIfNeeded);
-        window2.removeEventListener("pointerup", finish, true);
-        window2.removeEventListener("pointercancel", finish, true);
-        window2.removeEventListener("blur", finish);
-      }
+      disconnectAttachObserver,
+      ensureAttachObserver,
+      setupAttachObserver,
+      setupInitialAttempts
     };
   }
 
@@ -4664,29 +5012,21 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       storage = localStorage;
     } catch {
     }
-    const OVERLAY_ID = "tm-volume-slider-overlay";
-    const SLIDER_ID = "tm-volume-slider-range";
-    const VALUE_LABEL_ID = "tm-volume-slider-value";
-    const OPTIONS_STYLE_ID = "tm-volume-options-style";
-    const OPTIONS_BUTTON_ID = "tm-volume-options-button";
-    const OPTIONS_POPUP_ID = "tm-volume-options-popup";
+    const {
+      overlayId: OVERLAY_ID,
+      sliderId: SLIDER_ID,
+      valueLabelId: VALUE_LABEL_ID,
+      optionsStyleId: OPTIONS_STYLE_ID,
+      optionsButtonId: OPTIONS_BUTTON_ID,
+      optionsPopupId: OPTIONS_POPUP_ID
+    } = SHARED_IDS;
     const OPTIONS_CLOSE_HIDE_CONTROLS_CLASS = "tm-volume-options-close-hide-controls";
-    const STORAGE_KEY = "tm-yt-volume";
-    const MUTE_STORAGE_KEY = "tm-yt-muted";
-    const VOLUME_MODE_KEY = "tm-yt-volume-slider-mode";
-    const SLIDER_LOCATION_KEY = "tm-yt-volume-slider-location";
-    const VOLUME_STEP_KEY = "tm-yt-volume-slider-step";
-    const LEGACY_SNAP_TO_5_KEY = "tm-yt-volume-slider-snap-to-5";
-    const ALWAYS_EXPANDED_KEY = "tm-yt-volume-slider-always-expanded";
-    const OVERLAY_OPACITY_IDLE_KEY = "tm-yt-volume-slider-opacity-idle";
-    const OVERLAY_OPACITY_ACTIVE_KEY = "tm-yt-volume-slider-opacity-active";
-    const OVERLAY_SIZE_KEY = "tm-yt-volume-slider-size";
-    const SLIDER_THICKNESS_KEY = "tm-yt-volume-slider-thickness";
-    const VOLUME_APPEARANCE_KEY = "tm-yt-volume-slider-appearance";
-    const DEFAULT_OVERLAY_OPACITY_IDLE = 45;
-    const DEFAULT_OVERLAY_OPACITY_ACTIVE = 95;
-    const DEFAULT_OVERLAY_SIZE = 100;
-    const DEFAULT_SLIDER_THICKNESS = 75;
+    const {
+      volumeKey: STORAGE_KEY,
+      muteKey: MUTE_STORAGE_KEY,
+      keys: SETTINGS_KEYS,
+      legacyCleanupKeys: LEGACY_CLEANUP_KEYS
+    } = createPlatformStorageConfig("yt");
     const STORAGE_WRITE_DEBOUNCE_MS = 150;
     const VOLUME_CHANGE_EXPANDED_HOLD_MS = 1200;
     const KEYBOARD_VOLUME_STEP = 5;
@@ -4703,53 +5043,27 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     const VOLUME_ACCENT_MID = "#cc5555";
     const VOLUME_ARC_TRACK = "rgba(255, 255, 255, 0.38)";
     const VOLUME_PANEL_DROP_SHADOW = "drop-shadow(0 2px 5px rgba(0, 0, 0, 0.06))";
-    const USER_SETTINGS = {
-      // Volume slider mode: 'saved', 'off', 'on', or 'replace-native'. Default: 'saved'
-      volumeSliderMode: "saved",
-      // Slider location: 'saved', 'controls', or 'video'. Default: 'saved'
-      sliderLocation: "saved",
-      // Volume adjustment step: 'saved', 1, 2, 5, or 10. Default: 'saved'
-      volumeStep: "saved",
-      // Keep the volume pill expanded: 'saved', true, or false. Default: 'saved'
-      alwaysExpanded: "saved",
-      // On-video slider opacity when unfocused: 'saved' or 0-100 as a percentage. Default: 45
-      overlayOpacityUnfocused: "saved",
-      // On-video slider opacity when focused/hovered: 'saved' or 0-100 as a percentage. Default: 95
-      overlayOpacityFocused: "saved",
-      // On-video slider size: 'saved' or 100-200 as a percentage. Default: 100
-      overlaySize: "saved",
-      // Bar thickness: 'saved' or 25-125 as a percentage of the 2.5 bar. Default: 75
-      sliderThickness: "saved",
-      // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
-      volumeAppearance: "saved",
-      // Loudness normalization: 'saved', true, or false. Default: off
-      normalizeVolume: "saved",
-      // Boost quiet audio during normalization: 'saved', true, or false. Default: on
-      normalizeBoostQuiet: "saved"
-    };
+    const USER_SETTINGS = createDefaultUserSettings();
     let cachedYtPlayer = null;
     const nativeVolumeOwners = /* @__PURE__ */ new WeakSet();
     const nativeMuteOwners = /* @__PURE__ */ new WeakSet();
     let navReattachTimer = 0;
     let navDebounceTimer = 0;
-    let attachObserver = null;
-    let attachObserverTarget = null;
-    let attachBootstrapObserver = null;
     let playerControlsObserver = null;
     let playerControlsObserverTarget = null;
     let activeOverlayLayoutHandler = null;
     let requestedVolumeIntent = null;
     const overlayLifecycle = createOverlayLifecycle();
     const { getVideoElement, resetVideoElement, ensurePlayerPositioning } = createVideoLocator(document, window);
-    const { isNormalizationEnabled, setNormalizationEnabled, isNormalizationBoostEnabled, setNormalizationBoostEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginSizeSliderPreview, endSizeSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
+    const settings = createVolumeSettings({
       document,
       window,
       storage,
       userSettings: USER_SETTINGS,
       overlayId: OVERLAY_ID,
-      keys: { normalization: "tm-yt-volume-slider-normalization", normalizationBoost: "tm-yt-volume-slider-normalization-boost", mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
-      legacyCleanupKeys: ["tm-yt-overlay-enabled", "tm-yt-volume-slider-replace-placement"],
-      defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
+      keys: SETTINGS_KEYS,
+      legacyCleanupKeys: LEGACY_CLEANUP_KEYS,
+      defaults: SHARED_DEFAULTS,
       onPlacementChanged: () => {
         attachSliderIfPossible();
         applyNativeVolumeVisibility();
@@ -4776,6 +5090,20 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         return document.getElementById(OVERLAY_ID);
       }
     });
+    const {
+      isNormalizationEnabled,
+      isNormalizationBoostEnabled,
+      getVolumeSliderMode,
+      isSliderOnVideo,
+      updateOverlayAppearance,
+      getVolumeStep,
+      isAlwaysExpandedEnabled,
+      updateSliderThickness,
+      isOverlayInteractionFocused,
+      updateOverlayOpacity,
+      isOverlayEnabled,
+      isNativeVolumeReplacementEnabled
+    } = settings;
     const normalizer = createVolumeNormalizer({
       window,
       getVolume: getRawVolume,
@@ -5104,91 +5432,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       document.getElementById(OPTIONS_BUTTON_ID)?.remove();
       closeVolumeOptionsPopup();
     }
-    let optionsPopupOutsideHandler = null;
-    let optionsPopupKeyboardCleanup = null;
-    let optionsPopupRepositionHandler = null;
     let optionsCloseHideControlsHandler = null;
-    let optionsPopupOpener = null;
-    function getOptionsPopup() {
-      return document.getElementById(OPTIONS_POPUP_ID);
-    }
-    function isOptionsPopupOpen() {
-      const popup = getOptionsPopup();
-      return !!popup && !popup.hasAttribute("hidden");
-    }
-    const { buildOptionsPopup, syncOptionsPopupState, syncNormalizationStatus, stopOptionsPreview } = createOptionsUi({
-      document,
-      optionsPopupId: OPTIONS_POPUP_ID,
-      refreshOptionsPopupState,
-      getVolumeSliderMode,
-      setVolumeSliderMode,
-      getVolumeAppearance,
-      setVolumeAppearance,
-      isNormalizationEnabled,
-      setNormalizationEnabled,
-      isNormalizationBoostEnabled,
-      setNormalizationBoostEnabled,
-      getNormalizationStatus: () => normalizer.getStatus(),
-      getNormalizationDetails: () => normalizer.getDetails(),
-      getVolumeStep,
-      setVolumeStep,
-      isAlwaysExpandedEnabled,
-      setAlwaysExpandedEnabled,
-      isSliderOnVideo,
-      setSliderLocation,
-      getSavedOverlayOpacityPercent,
-      setSavedOverlayOpacityPercent,
-      resetSavedOverlayOpacityPercent,
-      getSavedOverlaySizePercent,
-      setSavedOverlaySizePercent,
-      resetSavedOverlaySizePercent,
-      getSavedSliderThicknessPercent,
-      setSavedSliderThicknessPercent,
-      resetSavedSliderThicknessPercent,
-      beginThicknessSliderPreview,
-      endThicknessSliderPreview,
-      beginSizeSliderPreview,
-      endSizeSliderPreview,
-      beginOpacitySliderPreview,
-      endOpacitySliderPreview
-    });
-    function refreshOptionsPopupState() {
-      syncOptionsPopupState(getOptionsPopup());
-    }
-    function ensureOptionsPopup() {
-      const player = getPlayerContainer();
-      if (!player) return null;
-      let popup = getOptionsPopup();
-      if (!popup || !popup.isConnected) {
-        closeVolumeOptionsPopup();
-        popup?.remove();
-        popup = buildOptionsPopup();
-        ensurePlayerPositioning(player);
-        player.appendChild(popup);
-      }
-      return popup;
-    }
-    function positionOptionsPopup(popup, resetScroll = false) {
-      const btn = document.getElementById(OPTIONS_BUTTON_ID);
-      const player = getPlayerContainer();
-      if (!btn || !player || !popup) return;
-      const playerRect = player.getBoundingClientRect();
-      const btnRect = btn.getBoundingClientRect();
-      const barRect = Array.from(player.querySelectorAll(".ytp-progress-bar-padding")).map((bar) => (bar.closest(".ytp-progress-bar") || bar.parentElement)?.getBoundingClientRect()).find((rect) => rect && rect.width > 0 && rect.height > 0);
-      const bottomPx = barRect ? playerRect.bottom - barRect.top + 8 : playerRect.bottom - btnRect.top + 8;
-      popup.style.right = `${Math.max(8, playerRect.right - btnRect.right)}px`;
-      popup.style.bottom = `${Math.max(8, bottomPx)}px`;
-      popup.style.left = "auto";
-      popup.style.top = "auto";
-      const margin = 8;
-      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
-      const playerHeight = playerRect.height - Math.max(margin, bottomPx) - margin;
-      popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(playerHeight, viewportHeight - margin * 2)))}px`;
-      const body = popup.querySelector(".tm-volume-options-body");
-      if (!body) return;
-      if (resetScroll) body.scrollTop = 0;
-      else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
-    }
     function keepYouTubeControlsVisible() {
       const player = getPlayerContainer();
       if (!player) return;
@@ -5239,83 +5483,56 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         '.ytp-chrome-bottom, .ytp-chrome-top, button, a, input, select, textarea, [role="button"], [role="slider"], [role="menuitem"]'
       );
     }
-    function startOptionsControlsHold() {
-      keepYouTubeControlsVisible();
-      ensurePlayerControlsObserver();
-    }
-    function stopOptionsControlsHold() {
-      releaseYouTubeControlsVisibility();
-    }
-    function openVolumeOptionsPopup() {
-      ensureOptionsStyles();
-      const popup = ensureOptionsPopup();
-      if (!popup) return;
-      closeYouTubeSettingsPopupIfOpen();
-      optionsPopupOpener = document.activeElement;
-      refreshOptionsPopupState();
-      popup.removeAttribute("hidden");
-      positionOptionsPopup(popup, true);
-      getPlayerContainer()?.classList?.add("tm-volume-options-open");
-      startOptionsControlsHold();
-      document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute("aria-expanded", "true");
-      popup.focus({ preventScroll: true });
-      if (!optionsPopupOutsideHandler) {
-        optionsPopupOutsideHandler = (event) => {
-          const btn = document.getElementById(OPTIONS_BUTTON_ID);
-          if (popup.contains(event.target) || btn?.contains(event.target)) return;
-          if (event.target?.closest?.(".ytp-settings-button")) {
-            window.setTimeout(() => closeVolumeOptionsPopup(), 0);
-            return;
-          }
-          const clickedOutsidePlayer = !getPlayerContainer()?.contains?.(event.target);
-          const clickedVideoSurface = isYouTubeVideoSurfaceClick(event);
-          closeVolumeOptionsPopup();
-          if (clickedOutsidePlayer) hideControlsUntilPlayerPointerReturn();
-          if (clickedVideoSurface) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        };
-        document.addEventListener("click", optionsPopupOutsideHandler, true);
+    const {
+      getOptionsPopup,
+      isOptionsPopupOpen,
+      refreshOptionsPopupState,
+      syncNormalizationStatus,
+      stopOptionsPreview,
+      closeVolumeOptionsPopup,
+      toggleVolumeOptionsPopup
+    } = createOptionsPopupController({
+      document,
+      window,
+      optionsButtonId: OPTIONS_BUTTON_ID,
+      optionsPopupId: OPTIONS_POPUP_ID,
+      ensureOptionsStyles,
+      ensurePlayerPositioning,
+      getHost: () => getPlayerContainer(),
+      getAnchorBottomPx: (playerRect, btnRect, player) => {
+        const barRect = Array.from(player.querySelectorAll(".ytp-progress-bar-padding")).map((bar) => (bar.closest(".ytp-progress-bar") || bar.parentElement)?.getBoundingClientRect()).find((rect) => rect && rect.width > 0 && rect.height > 0);
+        return barRect ? playerRect.bottom - barRect.top + 8 : playerRect.bottom - btnRect.top + 8;
+      },
+      beforeOpen: () => closeYouTubeSettingsPopupIfOpen(),
+      onOpen: () => {
+        getPlayerContainer()?.classList?.add("tm-volume-options-open");
+        keepYouTubeControlsVisible();
+        ensurePlayerControlsObserver();
+      },
+      onClose: () => {
+        getPlayerContainer()?.classList?.remove("tm-volume-options-open");
+        releaseYouTubeControlsVisibility();
+      },
+      onOutsideClick: (event, closePopup) => {
+        if (event.target?.closest?.(".ytp-settings-button")) {
+          window.setTimeout(() => closePopup(), 0);
+          return;
+        }
+        const clickedOutsidePlayer = !getPlayerContainer()?.contains?.(event.target);
+        const clickedVideoSurface = isYouTubeVideoSurfaceClick(event);
+        closePopup();
+        if (clickedOutsidePlayer) hideControlsUntilPlayerPointerReturn();
+        if (clickedVideoSurface) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      },
+      optionsUiConfig: {
+        ...settings,
+        getNormalizationStatus: () => normalizer.getStatus(),
+        getNormalizationDetails: () => normalizer.getDetails()
       }
-      if (!optionsPopupKeyboardCleanup) {
-        optionsPopupKeyboardCleanup = bindOptionsPopupKeyboard({ document, popup, closePopup: closeVolumeOptionsPopup });
-      }
-      if (!optionsPopupRepositionHandler) {
-        optionsPopupRepositionHandler = () => positionOptionsPopup(popup);
-        window.addEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.addEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.addEventListener("scroll", optionsPopupRepositionHandler, true);
-      }
-    }
-    function closeVolumeOptionsPopup(restoreFocus = false) {
-      stopOptionsPreview();
-      const popup = getOptionsPopup();
-      if (popup) {
-        if (popup.contains(document.activeElement)) document.activeElement.blur();
-        popup.setAttribute("hidden", "");
-      }
-      getPlayerContainer()?.classList?.remove("tm-volume-options-open");
-      stopOptionsControlsHold();
-      document.getElementById(OPTIONS_BUTTON_ID)?.setAttribute("aria-expanded", "false");
-      if (optionsPopupOutsideHandler) {
-        document.removeEventListener("click", optionsPopupOutsideHandler, true);
-        optionsPopupOutsideHandler = null;
-      }
-      optionsPopupKeyboardCleanup?.();
-      optionsPopupKeyboardCleanup = null;
-      if (optionsPopupRepositionHandler) {
-        window.removeEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.removeEventListener("resize", optionsPopupRepositionHandler, true);
-        window.visualViewport?.removeEventListener("scroll", optionsPopupRepositionHandler, true);
-        optionsPopupRepositionHandler = null;
-      }
-      if (restoreFocus) {
-        const fallback = document.getElementById(OPTIONS_BUTTON_ID);
-        (optionsPopupOpener?.isConnected ? optionsPopupOpener : fallback)?.focus();
-      }
-      optionsPopupOpener = null;
-    }
+    });
     function disconnectPlayerControlsObserver() {
       playerControlsObserver?.disconnect();
       playerControlsObserver = null;
@@ -5341,13 +5558,6 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       playerControlsObserver = new MutationObserver(onPlayerControlsMutation);
       playerControlsObserver.observe(player, { attributes: true, attributeFilter: ["class"] });
     }
-    function toggleVolumeOptionsPopup() {
-      if (isOptionsPopupOpen()) {
-        closeVolumeOptionsPopup();
-      } else {
-        openVolumeOptionsPopup();
-      }
-    }
     function createOverlay(video, player, controlsHost) {
       const existing = document.getElementById(OVERLAY_ID);
       if (existing) {
@@ -5356,7 +5566,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       createStylesIfNeeded();
       const overlay = createVolumeOverlay({ document, overlayId: OVERLAY_ID });
       const cleanupRegistry = createCleanupRegistry();
-      const keyboardFeedback = createVolumeFeedback({ window, player });
+      const keyboardFeedback = createVolumeFeedback({ window, player, platform: "youtube" });
       cleanupRegistry.add(() => keyboardFeedback.dispose());
       let hasPointerIntent = false;
       const markPointerIntent = () => {
@@ -5452,7 +5662,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         applySliderValue(rangePointer.readPressAwareValue());
       });
       slider.addEventListener("change", () => {
-        applySliderValue(readSteppedSliderValue(slider));
+        applySliderValue(rangePointer.readCommittedValue());
         cancelScheduledSaveVolume();
         saveVolume(Number(slider.value) || 0);
       });
@@ -5620,11 +5830,6 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       if (!isYouTubeSupportedPage()) return null;
       return document.getElementById("movie_player") || document.querySelector(".html5-video-player") || document.getElementById("primary");
     }
-    function mutationAddsVideo(mutations) {
-      return mutations.some((mutation) => [...mutation.addedNodes].some(
-        (node) => node.nodeName === "VIDEO" || !!node.querySelector?.("video")
-      ));
-    }
     let lastAttach = 0;
     const ATTACH_COOLDOWN_MS = 1e3;
     let attachQueued = false;
@@ -5679,50 +5884,25 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         }
       });
     }
+    const attachObserverController = createAttachObserverController({
+      document,
+      window,
+      getRoot: getAttachObserverRoot,
+      onMutations: handleAttachObserverMutations,
+      onRootAttached: () => injectVolumeOptionsButton(),
+      onBootstrapReady: () => attachSliderIfPossible(),
+      attemptAttach: attachSliderIfPossible,
+      maxAttempts: INITIAL_ATTACH_MAX_ATTEMPTS,
+      retryMs: INITIAL_ATTACH_RETRY_MS
+    });
     function disconnectAttachObserver() {
       if (trailingAttachTimer) {
         window.clearTimeout(trailingAttachTimer);
         trailingAttachTimer = 0;
       }
-      attachObserver?.disconnect();
-      attachObserver = null;
-      attachObserverTarget = null;
-      attachBootstrapObserver?.disconnect();
-      attachBootstrapObserver = null;
+      attachObserverController.disconnectAttachObserver();
     }
-    function ensureAttachObserver() {
-      if (!window.MutationObserver) return;
-      const root = getAttachObserverRoot();
-      if (!root) return;
-      attachBootstrapObserver?.disconnect();
-      attachBootstrapObserver = null;
-      if (attachObserverTarget === root) return;
-      attachObserver?.disconnect();
-      attachObserverTarget = root;
-      attachObserver = new MutationObserver(handleAttachObserverMutations);
-      attachObserver.observe(root, { childList: true, subtree: true });
-      injectVolumeOptionsButton();
-    }
-    function setupAttachObserver() {
-      if (!window.MutationObserver) return;
-      ensureAttachObserver();
-      if (attachObserverTarget || attachBootstrapObserver) return;
-      const bootstrapRoot = document.body || document.documentElement;
-      if (!bootstrapRoot) return;
-      attachBootstrapObserver = new MutationObserver(() => {
-        if (!getAttachObserverRoot()) return;
-        ensureAttachObserver();
-        attachSliderIfPossible();
-      });
-      attachBootstrapObserver.observe(bootstrapRoot, { childList: true, subtree: true });
-    }
-    function setupInitialAttempts() {
-      const attemptAttach = (attempt) => {
-        if (attachSliderIfPossible() || attempt >= INITIAL_ATTACH_MAX_ATTEMPTS) return;
-        window.setTimeout(() => attemptAttach(attempt + 1), INITIAL_ATTACH_RETRY_MS);
-      };
-      attemptAttach(0);
-    }
+    const { ensureAttachObserver, setupAttachObserver, setupInitialAttempts } = attachObserverController;
     function setupYtNavigationHandler() {
       if (window.__tmYtVolumeNavBound) return;
       window.__tmYtVolumeNavBound = true;

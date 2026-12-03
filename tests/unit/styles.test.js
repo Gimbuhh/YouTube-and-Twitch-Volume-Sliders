@@ -102,3 +102,21 @@ test('options button labels use zoom-stable centering rules', () => {
     dom.window.close();
   }
 });
+
+test('pill choreography fades controls immediately on collapse, honors reduced motion, and uses platform options typography', () => {
+  const youtube = installStyles('youtube');
+  const twitch = installStyles('twitch');
+  const youtubeSlider = youtube.document.getElementById('tm-volume-slider-style').textContent;
+  const youtubeOptions = youtube.document.getElementById('tm-volume-options-style').textContent;
+  const twitchOptions = twitch.document.getElementById('tm-volume-options-style').textContent;
+
+  assert.match(youtubeSlider, /\.tm-collapsed \.tm-volume-controls\s*{[^}]*transform:\s*translateX\(-6px\)[^}]*transition:\s*opacity 0\.11s ease-out 0s/s);
+  assert.match(youtubeSlider, /\.tm-expanded \.tm-volume-controls\s*{[^}]*transform:\s*translateX\(0\)/s);
+  assert.match(youtubeSlider, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.match(youtubeOptions, /font-family:\s*"YouTube Noto", Roboto/);
+  assert.match(twitchOptions, /font-family:\s*var\(--font-base, Inter, Roobert/);
+  assert.match(youtubeOptions, /backdrop-filter:\s*blur\(14px\)/);
+
+  youtube.dom.window.close();
+  twitch.dom.window.close();
+});

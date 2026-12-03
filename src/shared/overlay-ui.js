@@ -168,7 +168,7 @@ export function createOverlayUi(dependencies) {
         overlay.classList.toggle('tm-collapsed', !expanded);
         Object.assign(overlay.style, pillStyle, {
             width: expanded ? 'var(--tm-pill-expanded-width)' : '40px',
-            padding: expanded ? '0 12px 0 0' : '0'
+            padding: '0'
         });
         updateOverlayOpacity(overlay);
     }

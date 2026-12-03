@@ -1,4 +1,4 @@
-import { stepVolume } from './volume.js';
+import { clampVolume, stepVolume } from './volume.js';
 import { createNormalizationIcon } from './normalization-ui.js';
 
 export function createVolumeControlElements({
@@ -113,7 +113,7 @@ export function bindWheelVolumeStep({ target, slider, getVolumeStep, beforeApply
     }
     accumulatedPixels -= pixelThreshold;
     const currentValue = Number(slider.value) || 0;
-    const step = getVolumeStep();
+    const step = event.shiftKey ? 1 : getVolumeStep();
     const nextValue = stepVolume(currentValue, direction, step);
     if (nextValue === currentValue) {
       return;
@@ -176,9 +176,11 @@ export function bindRangePointerInteraction({
   let clickSnapHandled = false;
   let majorTickPressHandled = false;
   let pointerActive = false;
+  let pointerShiftFine = false;
+  let lastReleaseShiftFine = false;
 
   const snapMajorTickPressIfNeeded = (event) => {
-    if (!pointerActive || pointerDisplaced || majorTickPressHandled) return false;
+    if (pointerShiftFine || !pointerActive || pointerDisplaced || majorTickPressHandled) return false;
     const pressedValue = getMajorTickPressValue(slider, event?.clientX ?? pointerStartX, getVolumeStep?.());
     if (pressedValue === null) return false;
     majorTickPressHandled = true;
@@ -192,6 +194,7 @@ export function bindRangePointerInteraction({
   };
 
   const snapDirectClickIfNeeded = (event) => {
+    if (event?.shiftKey || pointerShiftFine || lastReleaseShiftFine) return;
     if (snapMajorTickPressIfNeeded(event)) return;
     const currentValue = Number(slider.value) || 0;
     if (clickSnapHandled || pointerMoved || currentValue === pointerStartValue) return;
@@ -202,6 +205,11 @@ export function bindRangePointerInteraction({
   };
 
   const readPressAwareValue = () => {
+    if (pointerShiftFine || (!pointerActive && lastReleaseShiftFine)) {
+      const fineValue = clampVolume(Math.round(Number(slider.value) || 0));
+      slider.value = String(fineValue);
+      return fineValue;
+    }
     const value = readSteppedValue(slider);
     if (pointerActive && !pointerDisplaced && !majorTickPressHandled) {
       const pressedValue = getMajorTickPressValue(slider, pointerStartX, getVolumeStep?.());
@@ -221,9 +229,12 @@ export function bindRangePointerInteraction({
   const finish = (event) => {
     if (!pointerActive) return;
     const wasDragging = overlay.dataset.tmDragging === 'true';
-    if (event?.type === 'pointerup' && wasDragging) snapDirectClickIfNeeded();
+    if (event?.shiftKey) pointerShiftFine = true;
+    lastReleaseShiftFine = pointerShiftFine;
+    if (event?.type === 'pointerup' && wasDragging) snapDirectClickIfNeeded(event);
     overlay.dataset.tmDragging = 'false';
     pointerActive = false;
+    pointerShiftFine = false;
     onFinish?.(event, wasDragging);
     if (finishLayout) {
       finishLayout();
@@ -242,11 +253,16 @@ export function bindRangePointerInteraction({
     clickSnapHandled = false;
     majorTickPressHandled = false;
     pointerActive = true;
+    pointerShiftFine = Boolean(event.shiftKey);
+    lastReleaseShiftFine = false;
     overlay.dataset.tmDragging = 'true';
     setExpanded();
     updateOpacity();
   };
   const move = (event) => {
+    if (pointerActive) {
+      pointerShiftFine = Boolean(event.shiftKey);
+    }
     if (Math.abs(event.clientX - pointerStartX) > 1 || Math.abs(event.clientY - pointerStartY) > 1) {
       pointerDisplaced = true;
     }
@@ -265,6 +281,14 @@ export function bindRangePointerInteraction({
 
   return {
     readPressAwareValue,
+    readCommittedValue() {
+      const value = lastReleaseShiftFine
+        ? clampVolume(Math.round(Number(slider.value) || 0))
+        : readSteppedValue(slider);
+      lastReleaseShiftFine = false;
+      slider.value = String(value);
+      return value;
+    },
     dispose() {
       slider.removeEventListener('pointerdown', start);
       slider.removeEventListener('pointermove', move);

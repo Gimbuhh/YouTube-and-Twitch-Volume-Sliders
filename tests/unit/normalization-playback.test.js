@@ -130,3 +130,54 @@ test('resuming keeps output silent until its opening fade despite an unrendered 
   await new Promise(resolve => setTimeout(resolve, 5));
   delete playback.context.currentTime;
 });
+
+test('worklet analysis caches addModule per AudioContext across playback sessions', async t => {
+  const runtime = createRuntime();
+  const video = runtime.document.createElement('video');
+  runtime.document.body.append(video);
+  mockAudioCapture(runtime.window, video);
+  delete runtime.window.MediaStreamTrackProcessor;
+
+  let addModuleCalls = 0;
+  let createdNodes = 0;
+  const BaseContext = runtime.window.AudioContext;
+  runtime.window.AudioContext = class extends BaseContext {
+    constructor() {
+      super();
+      this.audioWorklet = {
+        async addModule() {
+          addModuleCalls += 1;
+        }
+      };
+    }
+  };
+  runtime.window.AudioWorkletNode = class {
+    constructor() {
+      createdNodes += 1;
+      this.port = { onmessage: null, postMessage() {}, close() {} };
+    }
+    disconnect() {}
+  };
+  runtime.window.URL.createObjectURL = () => 'blob:meter-worklet';
+  runtime.window.URL.revokeObjectURL = () => {};
+  t.after(() => runtime.close());
+
+  const first = createAudiblePlayback({
+    window: runtime.window, video, selected: .3,
+    onMetrics() {}, onFailure: error => assert.fail(error)
+  });
+  await first.ready;
+  await first.startAnalysis();
+  await first.dispose();
+
+  const second = createAudiblePlayback({
+    window: runtime.window, video, selected: .3,
+    onMetrics() {}, onFailure: error => assert.fail(error)
+  });
+  await second.ready;
+  await second.startAnalysis();
+  await second.dispose();
+
+  assert.equal(addModuleCalls, 1, 'audioWorklet.addModule must only register once per AudioContext');
+  assert.equal(createdNodes, 2, 'each playback session creates its own AudioWorkletNode');
+});

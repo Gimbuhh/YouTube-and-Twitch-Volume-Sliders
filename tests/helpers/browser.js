@@ -6,6 +6,21 @@ export function launchChrome(args = []) {
   return chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: 'chrome' }), args });
 }
 
-export function launchFirefox() {
-  return firefox.launch({ headless: true, firefoxUserPrefs: { 'media.autoplay.default': 0 } });
+export async function launchFirefox() {
+  const executablePath = process.env.VOLUME_SLIDER_FIREFOX || process.env.FIREFOX_PATH;
+  try {
+    return await firefox.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      firefoxUserPrefs: { 'media.autoplay.default': 0 }
+    });
+  } catch (error) {
+    if (process.platform === 'darwin' && /Could not find profile folder/i.test(String(error?.message || ''))) {
+      throw new Error(
+        `Playwright Firefox could not initialize a profile on macOS. Run "npm run browsers:install" to install the matching Playwright Firefox build, or grant your terminal app Privacy & Security access if macOS is blocking Firefox startup.\n${error.message}`,
+        { cause: error }
+      );
+    }
+    throw error;
+  }
 }

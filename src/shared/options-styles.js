@@ -34,14 +34,16 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 #{{optionsButtonId}} .tm-options-handle { transition: none; }
             }
             #{{optionsPopupId}} {
-                background: rgba(18, 18, 18, 0.97);
-                border: 1px solid rgba(255, 255, 255, 0.12);
-                border-radius: 8px;
-                box-shadow: 0 8px 32px rgba(0, 0, 0, 0.48);
+                background: rgba(20, 20, 22, 0.92);
+                backdrop-filter: blur(14px);
+                -webkit-backdrop-filter: blur(14px);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                border-radius: 10px;
+                box-shadow: 0 10px 34px rgba(0, 0, 0, 0.52);
                 color: #fff;
                 display: flex;
                 flex-direction: column;
-                font-family: Arial, sans-serif;
+                font-family: {{optionsFontFamily}};
                 font-size: 14px;
                 line-height: 1;
                 max-height: 70vh;
@@ -550,6 +552,9 @@ export function installOptionsStyles({
     optionsPopupId,
     accentDark,
     optionsIconSize: platform === 'twitch' ? '20px' : '24px',
+    optionsFontFamily: platform === 'twitch'
+      ? 'var(--font-base, Inter, Roobert, "Helvetica Neue", Helvetica, Arial, sans-serif)'
+      : '"YouTube Noto", Roboto, Arial, Helvetica, sans-serif',
     platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
   });
 }

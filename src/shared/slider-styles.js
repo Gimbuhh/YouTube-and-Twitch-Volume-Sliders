@@ -289,21 +289,24 @@ const SLIDER_STYLE_TEMPLATE = String.raw`
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
 }
 
 #{{overlayId}}.tm-collapsed .tm-volume-controls {
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-  transition: opacity 0.08s ease 0.14s, visibility 0s linear 0.22s;
+  transform: translateX(-6px);
+  transition: opacity 0.11s ease-out 0s, transform 0.16s cubic-bezier(0.4, 0, 1, 1) 0s, visibility 0s linear 0.22s;
 }
 
 #{{overlayId}}.tm-expanded .tm-volume-controls {
   opacity: 1;
   pointer-events: auto;
   visibility: visible;
-  transition: opacity 0.1s ease, visibility 0s linear 0s;
+  transform: translateX(0);
+  transition: opacity 0.16s ease 0.035s, transform 0.22s cubic-bezier(0.16, 1, 0.3, 1) 0.02s, visibility 0s linear 0s;
 }
 
 #{{overlayId}} .tm-volume-top-row {
@@ -388,6 +391,20 @@ const SLIDER_STYLE_TEMPLATE = String.raw`
   top: 0;
   bottom: 0;
   background: rgba(255,255,255,0.46);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #{{overlayId}},
+  #{{overlayId}} .tm-volume-controls,
+  #{{overlayId}} .tm-volume-icon-cell,
+  #{{overlayId}} input[type=range],
+  #{{overlayId}} input[type=range]::-webkit-slider-thumb,
+  #{{overlayId}} input[type=range]::-moz-range-thumb {
+    transition: none !important;
+  }
+  #{{overlayId}} .tm-volume-controls {
+    transform: none;
+  }
 }
 
         `;

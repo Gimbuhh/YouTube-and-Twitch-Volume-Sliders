@@ -26,25 +26,23 @@ export function normalizeVolumeAppearance(appearance) {
   return normalizeChoice(appearance, APPEARANCES);
 }
 
-export function normalizeOpacityPercent(value, fallback) {
+function normalizeClampedPercent(value, min, max, fallback) {
   if (value === null || value === undefined || value === '') return fallback;
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
-  return Math.min(100, Math.max(0, number));
+  return Math.min(max, Math.max(min, number));
+}
+
+export function normalizeOpacityPercent(value, fallback) {
+  return normalizeClampedPercent(value, 0, 100, fallback);
 }
 
 export function normalizeOverlaySizePercent(value, fallback) {
-  if (value === null || value === undefined || value === '') return fallback;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return fallback;
-  return Math.min(200, Math.max(100, number));
+  return normalizeClampedPercent(value, 100, 200, fallback);
 }
 
 export function normalizeSliderThicknessPercent(value, fallback) {
-  if (value === null || value === undefined || value === '') return fallback;
-  const number = Number(value);
-  if (!Number.isFinite(number)) return fallback;
-  return Math.min(125, Math.max(25, number));
+  return normalizeClampedPercent(value, 25, 125, fallback);
 }
 
 export function createVolumeSettings({
@@ -352,35 +350,25 @@ export function createVolumeSettings({
     updateSliderThickness(getOverlay());
   }
 
-  function beginThicknessSliderPreview() {
+  function beginExpandedSliderPreview(kind) {
     const overlay = getOverlay();
     if (!overlay || isAlwaysExpandedEnabled()) return;
-    overlay.dataset.tmOptionsPreview = 'thickness';
+    overlay.dataset.tmOptionsPreview = kind;
     clearExpandedHold(overlay);
     setOverlayExpanded(overlay, true, true);
     updateOverlayOpacity(overlay);
   }
 
-  function endThicknessSliderPreview() {
+  function endExpandedSliderPreview(kind) {
     const overlay = document.getElementById(overlayId);
-    if (overlay?.dataset.tmOptionsPreview !== 'thickness') return;
+    if (overlay?.dataset.tmOptionsPreview !== kind) return;
     restoreOverlayPreview(overlay);
   }
 
-  function beginSizeSliderPreview() {
-    const overlay = getOverlay();
-    if (!overlay || isAlwaysExpandedEnabled()) return;
-    overlay.dataset.tmOptionsPreview = 'size';
-    clearExpandedHold(overlay);
-    setOverlayExpanded(overlay, true, true);
-    updateOverlayOpacity(overlay);
-  }
-
-  function endSizeSliderPreview() {
-    const overlay = document.getElementById(overlayId);
-    if (overlay?.dataset.tmOptionsPreview !== 'size') return;
-    restoreOverlayPreview(overlay);
-  }
+  const beginThicknessSliderPreview = () => beginExpandedSliderPreview('thickness');
+  const endThicknessSliderPreview = () => endExpandedSliderPreview('thickness');
+  const beginSizeSliderPreview = () => beginExpandedSliderPreview('size');
+  const endSizeSliderPreview = () => endExpandedSliderPreview('size');
 
   function beginOpacitySliderPreview(focused) {
     const overlay = getOverlay();

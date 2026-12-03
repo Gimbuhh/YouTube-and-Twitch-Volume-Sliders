@@ -204,3 +204,53 @@ test('range completion belongs to the active slider press and runs once through 
     window.close();
   }
 });
+
+test('Shift temporarily uses 1% precision for wheel and slider drag regardless of configured step', () => {
+  const dom = new JSDOM('<div id="overlay"><input type="range" value="50"></div>');
+  const { window } = dom;
+  const overlay = window.document.getElementById('overlay');
+  const slider = window.document.querySelector('input');
+  const applied = [];
+
+  const unbindWheel = bindWheelVolumeStep({
+    target: overlay,
+    slider,
+    getVolumeStep: () => 10,
+    applyValue: value => applied.push(value)
+  });
+
+  const rangePointer = bindRangePointerInteraction({
+    window,
+    slider,
+    overlay,
+    getVolumeStep: () => 10,
+    readSteppedValue: control => Math.round((Number(control.value) || 0) / 10) * 10,
+    snapValue: value => Math.round(value / 10) * 10,
+    applyValue: value => applied.push(value),
+    setExpanded: () => {},
+    updateOpacity: () => {},
+    collapseIfIdle: () => {}
+  });
+
+  try {
+    overlay.dispatchEvent(new window.WheelEvent('wheel', { deltaY: -100, shiftKey: true, cancelable: true }));
+    assert.equal(slider.value, '51');
+    assert.deepEqual(applied, [51]);
+
+    slider.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 10, shiftKey: true }));
+    slider.value = '53';
+    assert.equal(rangePointer.readPressAwareValue(), 53);
+    window.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, clientX: 55, clientY: 10, shiftKey: true }));
+    assert.equal(rangePointer.readCommittedValue(), 53);
+
+    slider.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 10, shiftKey: false }));
+    slider.value = '53';
+    assert.equal(rangePointer.readPressAwareValue(), 50);
+    window.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, clientX: 55, clientY: 10, shiftKey: false }));
+    assert.equal(rangePointer.readCommittedValue(), 50);
+  } finally {
+    unbindWheel();
+    rangePointer.dispose();
+    window.close();
+  }
+});
