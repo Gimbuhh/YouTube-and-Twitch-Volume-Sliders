@@ -6,20 +6,26 @@ import { installMediaOutputGuard, reserveMediaOutput, fadeInMediaOutput } from '
 export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, onStatusChanged = () => {} }) {
   installMediaOutputGuard(window);
   const retiring = new WeakMap();
-  let enabled = false, sourceChanging = false, session = null, status = 'Off', lastUiAt = -Infinity, lastDiagnostic = null;
+  let enabled = false, boostQuiet = true, sourceChanging = false, session = null, status = 'Off', lastUiAt = -Infinity, lastDiagnostic = null;
   const now = () => window.performance.now();
   function report(next, immediate = false) {
     const changed = status !== next; status = next;
     schedule();
     if (!changed && !immediate && now() - lastUiAt < 500) return;
+    let diagnosticChanged = false;
     if (session) {
       const diagnostic = JSON.stringify({ status, selected: session.preferred,
         output: session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)), backend: session.playback?.backend || 'starting',
         context: session.playback?.context.state, metrics: session.metrics || null, error: session.error || null });
       if (diagnostic !== lastDiagnostic) {
         lastDiagnostic = diagnostic;
+        diagnosticChanged = true;
         window.document.documentElement.dataset.tmAudioNormalization = diagnostic;
       }
+    }
+    if (!changed && !immediate && !diagnosticChanged) {
+      lastUiAt = now();
+      return;
     }
     lastUiAt = now(); onStatusChanged();
   }
@@ -70,7 +76,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
       });
       owned.releasing = releasing;
     } else { stopTracks(); }
-    owned.track = null; owned.connecting = false; owned.metrics = null; owned.trackMutedAt = 0;
+    owned.track = null; owned.connecting = false; owned.metrics = null; owned.trackMutedAt = 0; owned.pausedSettled = false;
     return owned.releasing || Promise.resolve();
   }
   function reset(owned) {
@@ -100,7 +106,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     try {
       const capture = owned.video.captureStream || owned.video.mozCaptureStream;
       if (!capture || owned.video.mediaKeys) throw new Error('Audio capture is unavailable');
-      owned.playback ||= createAudiblePlayback({ window, video: owned.video, selected: owned.preferred / 100,
+      owned.playback ||= createAudiblePlayback({ window, video: owned.video, selected: owned.preferred / 100, boostQuiet,
         onMetrics(metrics) {
           if (session !== owned || owned.generation !== generation || owned.blocked) return;
           owned.metrics = metrics; owned.lastFrame = now();
@@ -138,6 +144,8 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     const owned = session;
     if (!owned) return;
     if (!owned.video.isConnected) { bind(null); return; }
+    if (owned.pausedSettled && (owned.video.paused || owned.video.ended) && !owned.blocked && !sourceChanging) return;
+    owned.pausedSettled = false;
     if (owned.blocked) {
       if (owned.sourceConflict) { return; }
       if (sourceChanging || owned.video.paused || owned.video.readyState < 2 || now() < owned.retryAt) return;
@@ -151,7 +159,9 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
         return;
       }
       if (owned.video.paused || owned.video.ended || owned.video.readyState < 2) {
-        owned.lastFrame = 0; owned.started = now(); report('Waiting for playback'); return;
+        owned.lastFrame = 0; owned.started = now();
+        if ((owned.video.paused || owned.video.ended) && !owned.releasing) owned.pausedSettled = true;
+        report('Waiting for playback'); return;
       }
       if (owned.track?.readyState === 'ended') reset(owned);
       connect(owned);
@@ -204,6 +214,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     owned.reset = event => { if (event?.type !== 'seeking') sourceChanging = false; try { reset(owned); } catch (error) { unavailable(owned, error); } };
     owned.update = event => {
       if (owned.writing || owned.blocked) return;
+      owned.pausedSettled = false;
       if (event.type === 'play' || event.type === 'playing') { owned.started = now(); owned.lastFrame = 0; }
       if (owned.updateQueued) return;
       owned.updateQueued = true;
@@ -211,6 +222,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     };
     owned.gesture = () => {
       if (owned.sourceConflict) { return; }
+      if (!owned.blocked && owned.playback?.running) { return; }
       if (owned.blocked) reset(owned);
       owned.playback?.resume().catch(() => {});
       tick();
@@ -225,6 +237,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     bind,
     isBoundTo: video => session?.video === video,
     setEnabled(value) { enabled = !!value; if (!enabled) bind(null); else if (!session) report('Waiting for playback'); },
+    setBoostQuiet(value) { boostQuiet = value !== false; session?.playback?.setBoost?.(boostQuiet); if (session) report(status, true); },
     setSourceChanging(value) { const next = !!value; if (sourceChanging === next) return; sourceChanging = next; if (session) { if (next) { session.changingAt = now(); reset(session); } else tick(); } },
     getStatus: () => status,
     getDetails() {
@@ -246,6 +259,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
       const owned = session?.video === video ? session : retiring.get(video);
       if (!owned) { setVolume(video, value, options); return; }
       owned.preferred = clampVolume(value);
+      owned.pausedSettled = false;
       if (retiring.get(video) === owned) { owned.restoreOptions = options; return; }
       if (owned.blocked) nativeWrite(owned, owned.preferred, options);
       else { nativeWrite(owned, owned.playback?.connected ? 100 : 0, options); sync(owned); }

@@ -14,8 +14,8 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
             }
             #{{optionsButtonId}} svg {
                 display: block;
-                height: 24px;
-                width: 24px;
+                height: {{optionsIconSize}};
+                width: {{optionsIconSize}};
             }
             #{{optionsButtonId}} .tm-options-handle {
                 transform: translateX(0);
@@ -166,6 +166,12 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="active"]::before {
                 background: #60cf83;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="warning"]::before {
+                background: #f0b429;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="error"]::before {
+                background: #e85d5d;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
                 white-space: pre-line;
@@ -489,9 +495,20 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
             }
         `;
 
-function getPlatformOptionsCss(platform, closeHideControlsClass) {
+function getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass) {
   if (platform === 'twitch') {
-    return `            .tm-volume-options-controls-shell-hold,
+    return `            #${optionsButtonId}-wrapper {
+                align-items: center;
+                display: inline-flex;
+                flex: 0 0 auto;
+                position: relative;
+            }
+            #${optionsButtonId} {
+                align-items: center;
+                display: inline-flex;
+                justify-content: center;
+            }
+            .tm-volume-options-controls-shell-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold #channel-player {
                 opacity: 1 !important;
@@ -532,6 +549,7 @@ export function installOptionsStyles({
     optionsButtonId,
     optionsPopupId,
     accentDark,
-    platformOptionsCss: getPlatformOptionsCss(platform, closeHideControlsClass)
+    optionsIconSize: platform === 'twitch' ? '20px' : '24px',
+    platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
   });
 }

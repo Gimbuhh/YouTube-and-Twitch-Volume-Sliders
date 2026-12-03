@@ -121,8 +121,18 @@ export function installPlayerTooltips(window, platform) {
     tooltip.style.top = `${below ? (anchor.bottom - originY) / sy + 10 : above}px`;
     tooltip.style.setProperty('--tm-tooltip-arrow-x', `${Math.max(8, Math.min(width - 8, center - left))}px`);
     // Observe only while a tooltip is visible, to remove it with its control.
-    observer = new window.MutationObserver(() => {
-      if (!getVisiblePlayer(target) || tooltip.textContent !== target.dataset.tmTooltip) { hide(); }
+    const ignoredYoutubeProgressSelector = '.ytp-progress-bar-container, .ytp-time-display';
+    observer = new window.MutationObserver(mutations => {
+      if (platform === 'youtube' && mutations.every(mutation =>
+        mutation.type === 'attributes' && mutation.attributeName === 'style' &&
+        mutation.target.nodeType === 1 && mutation.target.closest?.(ignoredYoutubeProgressSelector))) {
+        return;
+      }
+      if (!getVisiblePlayer(target)) { hide(); return; }
+      const nextText = target.dataset.tmTooltip;
+      if (tooltip.textContent !== nextText) {
+        tooltip.textContent = nextText;
+      }
     });
     observer.observe(root, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['hidden', 'aria-expanded', 'data-tm-tooltip', 'data-a-visible', 'class', 'style'] });

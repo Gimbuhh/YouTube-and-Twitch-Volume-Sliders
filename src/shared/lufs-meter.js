@@ -63,7 +63,6 @@ export function createLufsMeter(sampleRate) {
           let raw = rawEnergy[channel], energy = frameEnergy[channel], attack = attackEnergy[channel];
           for (let index = offset; index < end; index++) {
             const value = input[index];
-            if (!Number.isFinite(value)) throw new RangeError('Invalid audio sample');
             raw += value * value;
             const filtered = s0 * value + z0;
             z0 = s1 * value - sa1 * filtered + z1;
@@ -75,6 +74,8 @@ export function createLufsMeter(sampleRate) {
             energy += power;
             if (trackingAttack) attack += power;
           }
+          // Non-negative squared accumulation propagates NaN and Infinity to the block sum.
+          if (!Number.isFinite(raw) || !Number.isFinite(energy)) throw new RangeError('Invalid audio sample');
           state[0] = z0; state[1] = z1; state[2] = z2; state[3] = z3;
           rawEnergy[channel] = raw; frameEnergy[channel] = energy; attackEnergy[channel] = attack;
         }

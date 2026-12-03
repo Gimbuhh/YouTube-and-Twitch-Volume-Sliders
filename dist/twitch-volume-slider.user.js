@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Volume Slider
 // @namespace    https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders
-// @version      3.0.1
+// @version      3.1
 // @description  Compact Twitch volume controls with optional automatic volume normalization.
 // @author       Gimbuhh (Made using AI)
 // @icon         https://static.twitchcdn.net/assets/favicon-32-e29e246c157142c94346.png
@@ -165,9 +165,18 @@
       tooltip.style.left = `${left}px`;
       tooltip.style.top = `${below ? (anchor.bottom - originY) / sy + 10 : above}px`;
       tooltip.style.setProperty("--tm-tooltip-arrow-x", `${Math.max(8, Math.min(width - 8, center - left))}px`);
-      observer = new window2.MutationObserver(() => {
-        if (!getVisiblePlayer(target) || tooltip.textContent !== target.dataset.tmTooltip) {
+      const ignoredYoutubeProgressSelector = ".ytp-progress-bar-container, .ytp-time-display";
+      observer = new window2.MutationObserver((mutations) => {
+        if (platform === "youtube" && mutations.every((mutation) => mutation.type === "attributes" && mutation.attributeName === "style" && mutation.target.nodeType === 1 && mutation.target.closest?.(ignoredYoutubeProgressSelector))) {
+          return;
+        }
+        if (!getVisiblePlayer(target)) {
           hide();
+          return;
+        }
+        const nextText = target.dataset.tmTooltip;
+        if (tooltip.textContent !== nextText) {
+          tooltip.textContent = nextText;
         }
       });
       observer.observe(root, {
@@ -271,14 +280,26 @@
   function createVolumePersistence({ window: window2, storage, storageKey, debounceMs, getVolumeStep }) {
     let saveTimer = 0;
     let scheduledVolume = 0;
+    let sessionVolume = null;
+    let hasUnsavedSessionVolume = false;
     function getSavedVolume() {
+      if (hasUnsavedSessionVolume) return sessionVolume;
+      if (!storage?.getItem) return sessionVolume;
       try {
         const saved = storage.getItem(storageKey);
-        if (saved === null) return null;
+        if (saved === null || saved === void 0) {
+          sessionVolume = null;
+          return null;
+        }
         const value = Math.min(100, Math.max(0, Number.parseInt(saved, 10)));
-        return Number.isNaN(value) ? null : value;
+        if (Number.isNaN(value)) {
+          sessionVolume = null;
+          return null;
+        }
+        sessionVolume = value;
+        return value;
       } catch {
-        return null;
+        return sessionVolume;
       }
     }
     function readSteppedSliderValue(slider) {
@@ -287,8 +308,13 @@
       return value;
     }
     function saveVolume(value) {
+      const rounded = Math.round(clampVolume(value));
+      sessionVolume = rounded;
+      hasUnsavedSessionVolume = true;
       try {
-        storage.setItem(storageKey, String(Math.round(value)));
+        if (!storage?.setItem) return;
+        storage.setItem(storageKey, String(rounded));
+        hasUnsavedSessionVolume = false;
       } catch {
       }
     }
@@ -308,6 +334,41 @@
       saveVolume(scheduledVolume);
     }
     return { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume };
+  }
+  function createMutePersistence({ storage, storageKey }) {
+    let sessionMute = null;
+    let hasUnsavedSessionMute = false;
+    function readSavedMute() {
+      if (hasUnsavedSessionMute) return sessionMute;
+      if (!storage?.getItem) return sessionMute;
+      try {
+        const saved = storage.getItem(storageKey);
+        if (saved === "true") {
+          sessionMute = true;
+          return true;
+        }
+        if (saved === "false") {
+          sessionMute = false;
+          return false;
+        }
+        sessionMute = null;
+        return null;
+      } catch {
+        return sessionMute;
+      }
+    }
+    function saveMute(muted) {
+      const next = !!muted;
+      sessionMute = next;
+      hasUnsavedSessionMute = true;
+      try {
+        if (!storage?.setItem) return;
+        storage.setItem(storageKey, next ? "true" : "false");
+        hasUnsavedSessionMute = false;
+      } catch {
+      }
+    }
+    return { readSavedMute, saveMute };
   }
 
   // src/shared/lufs-meter.js
@@ -373,7 +434,6 @@
             let raw = rawEnergy[channel], energy = frameEnergy[channel], attack = attackEnergy[channel];
             for (let index = offset; index < end; index++) {
               const value = input[index];
-              if (!Number.isFinite(value)) throw new RangeError("Invalid audio sample");
               raw += value * value;
               const filtered = s0 * value + z0;
               z0 = s1 * value - sa1 * filtered + z1;
@@ -385,6 +445,7 @@
               energy += power2;
               if (trackingAttack) attack += power2;
             }
+            if (!Number.isFinite(raw) || !Number.isFinite(energy)) throw new RangeError("Invalid audio sample");
             state[0] = z0;
             state[1] = z1;
             state[2] = z2;
@@ -450,27 +511,52 @@
     programmeRecoveryMs: 1200,
     recoveryConfirmationMs: 3e3
   });
-  function createProgrammeState(selected = 0.3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu) {
+  function createProgrammeState(selected = 0.3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu, boostQuiet = true) {
     const history2 = [];
+    const ordered = [];
     const targetPower = 10 ** ((NORMALIZATION_PROFILE.targetLufs + 0.691) / 10);
     const energyCeiling = targetPower * 10 ** (energyHeadroomLu / 10);
-    let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0;
+    const maxBoostGain = 10 ** (6 / 20);
+    let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0, historyDuration = 0;
+    let boost = boostQuiet !== false;
+    function insertOrdered(entry) {
+      let low = 0, high = ordered.length;
+      while (low < high) {
+        const mid = low + high >> 1;
+        if (ordered[mid].power <= entry.power) low = mid + 1;
+        else high = mid;
+      }
+      ordered.splice(low, 0, entry);
+    }
     return {
       setSelected(value) {
         selected = Math.max(0, Math.min(1, value));
       },
+      setBoost(value) {
+        boost = value !== false;
+        if (!boost && programmeGain > 1) programmeGain = 1;
+      },
       getProgrammeGain() {
-        return selected > 0 ? Math.min(waiting ? startupGain : programmeGain, 1 / selected) : 0;
+        if (selected <= 0) return 0;
+        const limit = boost ? 1 / selected : Math.min(1, 1 / selected);
+        return Math.min(waiting ? startupGain : programmeGain, limit);
       },
       frame(frame) {
         if (waiting && (frame.rawPower < 1e-9 || frame.power < 1e-9)) return;
         waiting = false;
         time += frame.duration;
-        while (history2.length && history2[0].time <= time - 3) history2.shift();
+        while (history2.length && history2[0].time <= time - 3) {
+          const expired = history2.shift();
+          historyDuration = Math.max(0, historyDuration - expired.duration);
+          const index = ordered.indexOf(expired);
+          if (index !== -1) ordered.splice(index, 1);
+        }
         if (frame.rawPower < 1e-4 || frame.power <= 0) return;
-        history2.push({ time, power: frame.power, duration: frame.duration });
-        const ordered = history2.slice().sort((a, b) => a.power - b.power);
-        const duration = history2.reduce((sum, item) => sum + item.duration, 0);
+        const entry = { time, power: frame.power, duration: frame.duration };
+        history2.push(entry);
+        historyDuration += entry.duration;
+        insertOrdered(entry);
+        const duration = historyDuration;
         let cumulative = 0, reference = 0;
         for (const item of ordered) {
           cumulative += item.duration;
@@ -484,7 +570,7 @@
         referenceHold = recovering && referenceHold > targetPower ? Math.max(targetPower, referenceHold * 10 ** (-NORMALIZATION_PROFILE.referenceDecayLuPerSecond * frame.duration / 10)) : referenceHold * 10 ** (-0.5 * frame.duration / 10);
         if (duration >= 1) referenceHold = Math.max(referenceHold, reference);
         reference = Math.max(reference, referenceHold);
-        let desired = Math.min(1 / selected, 10 ** (6 / 20), Math.max(0.1, Math.sqrt(targetPower / reference)));
+        let desired = Math.min(1 / selected, boost ? maxBoostGain : 1, Math.max(0.1, Math.sqrt(targetPower / reference)));
         if (!referenceHold) desired = Math.min(1, desired);
         if (desired < programmeGain) programmeGain = desired;
         else {
@@ -784,6 +870,7 @@
       const context = new Context({ latencyHint: "interactive" });
       document2.context = context;
       const resume = () => {
+        if (document2.context.state === "running" || !document2.active.size) return;
         reconcile(document2).catch(() => {
         });
       };
@@ -892,12 +979,12 @@
   }
 
   // src/shared/normalization-playback.js
-  function createAudiblePlayback({ window: window2, video, selected, onMetrics, onFailure }) {
+  function createAudiblePlayback({ window: window2, video, selected, boostQuiet = true, onMetrics, onFailure }) {
     const output = acquireMediaOutput(window2, video, {
       onPause: () => owned.setState({ selected, muted: video.muted, paused: true })
     }), { context } = output;
     let gate, graph, disposal, analysis, silenced;
-    const programme = createProgrammeState(selected);
+    const programme = createProgrammeState(selected, void 0, boostQuiet);
     let stopped = false, connected = false, node = null, reader = null, muted = true, paused = video.paused;
     let meterBackend = "starting", rate = 0, samples = 0, hasFrame = false, lastReport = -Infinity;
     function updateGain() {
@@ -951,6 +1038,11 @@
           }
           if (!native) await workletAnalysis();
         })().catch(fail));
+      },
+      setBoost(value) {
+        if (stopped) return;
+        programme.setBoost(value);
+        updateGain();
       },
       setState(next) {
         if (stopped) return;
@@ -1115,13 +1207,14 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
   } }) {
     installMediaOutputGuard(window2);
     const retiring = /* @__PURE__ */ new WeakMap();
-    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null;
+    let enabled = false, boostQuiet = true, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null;
     const now = () => window2.performance.now();
     function report(next, immediate = false) {
       const changed = status !== next;
       status = next;
       schedule();
       if (!changed && !immediate && now() - lastUiAt < 500) return;
+      let diagnosticChanged = false;
       if (session) {
         const diagnostic = JSON.stringify({
           status,
@@ -1134,8 +1227,13 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
         });
         if (diagnostic !== lastDiagnostic) {
           lastDiagnostic = diagnostic;
+          diagnosticChanged = true;
           window2.document.documentElement.dataset.tmAudioNormalization = diagnostic;
         }
+      }
+      if (!changed && !immediate && !diagnosticChanged) {
+        lastUiAt = now();
+        return;
       }
       lastUiAt = now();
       onStatusChanged();
@@ -1194,6 +1292,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
       owned.connecting = false;
       owned.metrics = null;
       owned.trackMutedAt = 0;
+      owned.pausedSettled = false;
       return owned.releasing || Promise.resolve();
     }
     function reset(owned) {
@@ -1234,6 +1333,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
           window: window2,
           video: owned.video,
           selected: owned.preferred / 100,
+          boostQuiet,
           onMetrics(metrics) {
             if (session !== owned || owned.generation !== generation || owned.blocked) return;
             owned.metrics = metrics;
@@ -1288,6 +1388,8 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
         bind(null);
         return;
       }
+      if (owned.pausedSettled && (owned.video.paused || owned.video.ended) && !owned.blocked && !sourceChanging) return;
+      owned.pausedSettled = false;
       if (owned.blocked) {
         if (owned.sourceConflict) {
           return;
@@ -1313,6 +1415,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
         if (owned.video.paused || owned.video.ended || owned.video.readyState < 2) {
           owned.lastFrame = 0;
           owned.started = now();
+          if ((owned.video.paused || owned.video.ended) && !owned.releasing) owned.pausedSettled = true;
           report("Waiting for playback");
           return;
         }
@@ -1379,6 +1482,7 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
       };
       owned.update = (event) => {
         if (owned.writing || owned.blocked) return;
+        owned.pausedSettled = false;
         if (event.type === "play" || event.type === "playing") {
           owned.started = now();
           owned.lastFrame = 0;
@@ -1392,6 +1496,9 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
       };
       owned.gesture = () => {
         if (owned.sourceConflict) {
+          return;
+        }
+        if (!owned.blocked && owned.playback?.running) {
           return;
         }
         if (owned.blocked) reset(owned);
@@ -1417,6 +1524,11 @@ registerProcessor('tm-native-graph-meter',class extends AudioWorkletProcessor {
         enabled = !!value;
         if (!enabled) bind(null);
         else if (!session) report("Waiting for playback");
+      },
+      setBoostQuiet(value) {
+        boostQuiet = value !== false;
+        session?.playback?.setBoost?.(boostQuiet);
+        if (session) report(status, true);
       },
       setSourceChanging(value) {
         const next = !!value;
@@ -1460,6 +1572,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           return;
         }
         owned.preferred = clampVolume(value);
+        owned.pausedSettled = false;
         if (retiring.get(video) === owned) {
           owned.restoreOptions = options;
           return;
@@ -1603,30 +1716,35 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
 
   // src/platforms/twitch-extension-keys.js
   var messageType = "tm-volume-player-key-v1";
-  var playerKeys = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", " "]);
+  var playerKeys = /* @__PURE__ */ new Set(["ArrowUp", "ArrowDown", " ", "m"]);
   var recentCommands = /* @__PURE__ */ new WeakMap();
   var extensionOrigin = (origin) => /^https:\/\/[a-z0-9-]+\.ext-twitch\.tv$/i.test(origin);
   var interactive = 'input, textarea, select, button, a[href], [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="button"], [role="slider"], [role="combobox"]';
+  function normalizeRelayKey(key) {
+    return key === "M" ? "m" : key;
+  }
   function validMessage(event) {
-    return extensionOrigin(event.origin) && event.data?.type === messageType && typeof event.data.id === "string" && event.data.id.length > 0 && event.data.id.length <= 64 && playerKeys.has(event.data.key) && !(event.data.key === " " && event.data.repeat);
+    const key = normalizeRelayKey(event.data?.key);
+    return extensionOrigin(event.origin) && event.data?.type === messageType && typeof event.data.id === "string" && event.data.id.length > 0 && event.data.id.length <= 64 && playerKeys.has(key) && !((key === " " || key === "m") && event.data.repeat);
   }
   function startTwitchExtensionKeys(window2) {
     if (window2.parent === window2 || !extensionOrigin(window2.location.origin)) return;
     window2.addEventListener("keydown", (event) => {
-      if (!playerKeys.has(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      if (event.key === " " && event.repeat) return;
-      if (event.target?.closest?.(interactive)) return;
+      const key = normalizeRelayKey(event.key);
+      if (!playerKeys.has(key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+      if ((key === " " || key === "m") && event.repeat) return;
+      if (event.target?.isContentEditable || event.target?.closest?.(interactive)) return;
       window2.queueMicrotask(() => {
         if (event.defaultPrevented) return;
         event.preventDefault();
         event.stopPropagation();
-        window2.parent.postMessage({ type: messageType, id: window2.crypto.randomUUID(), key: event.key, repeat: event.repeat }, "*");
+        window2.parent.postMessage({ type: messageType, id: window2.crypto.randomUUID(), key, repeat: event.repeat }, "*");
       });
     });
     window2.addEventListener("message", (event) => {
       const frame = window2.document.activeElement;
       if (validMessage(event) && frame?.tagName === "IFRAME" && frame.contentWindow === event.source) {
-        window2.parent.postMessage({ type: messageType, id: event.data.id, key: event.data.key, repeat: event.data.repeat === true }, "*");
+        window2.parent.postMessage({ type: messageType, id: event.data.id, key: normalizeRelayKey(event.data.key), repeat: event.data.repeat === true }, "*");
       }
     });
   }
@@ -1641,7 +1759,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     if (seen.has(event.data.id)) return null;
     seen.add(event.data.id);
     if (seen.size > 64) seen.delete(seen.values().next().value);
-    return event.data.key;
+    return normalizeRelayKey(event.data.key);
   }
 
   // src/shared/normalization-ui.js
@@ -1665,12 +1783,18 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     icon.append(svg);
     return icon;
   }
-  function updateNormalizationIcon(overlay, status) {
+  function updateNormalizationIcon(overlay, status, details = "") {
     if (!overlay) return;
     const visible = status.startsWith("Active") || status === "Waiting for playback" || status === "Starting audio analysis" || status === "Waiting for audio" || status === "Waiting for accessible audio";
     const icon = overlay.querySelector(".tm-normalization-icon");
     const description = overlay.querySelector(".tm-normalization-description");
-    if (!icon || !description || icon.hidden === !visible) return;
+    if (!icon || !description) return;
+    const summaryLine = status.startsWith("Active") && details ? details.split("\n").at(-1) : "";
+    const tooltip = summaryLine ? `Auto-normalize: ${summaryLine}` : "Auto-normalize volume is on";
+    if (icon.dataset.tmTooltip !== tooltip) {
+      icon.dataset.tmTooltip = tooltip;
+    }
+    if (icon.hidden === !visible) return;
     overlay.classList.toggle("tm-normalization-enabled", visible);
     icon.hidden = !visible;
     for (const control of overlay.querySelectorAll('.tm-volume-icon-cell, input[type="range"]')) {
@@ -1808,12 +1932,11 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       const pct = Math.min(Math.max(value, 0), 100);
       const fadeStart = Math.max(0, pct - 1);
       const fadeEnd = Math.min(100, pct + 1);
-      const thumbSize = getSliderThumbSize(slider);
       const background = `linear-gradient(to right,
             ${VOLUME_ACCENT_LIGHT} 0%,
-            ${VOLUME_ACCENT_DARK} ${getThumbAlignedTrackStop(fadeStart, thumbSize)},
-            ${VOLUME_ACCENT_MID} ${getThumbAlignedTrackStop(pct, thumbSize)},
-            rgba(255, 255, 255, 0.15) ${getThumbAlignedTrackStop(fadeEnd, thumbSize)},
+            ${VOLUME_ACCENT_DARK} ${getThumbAlignedTrackStop(fadeStart)},
+            ${VOLUME_ACCENT_MID} ${getThumbAlignedTrackStop(pct)},
+            rgba(255, 255, 255, 0.15) ${getThumbAlignedTrackStop(fadeEnd)},
             rgba(255, 255, 255, 0.15) 100%)`;
       const track = slider.parentElement?.querySelector?.(".tm-slider-track");
       if (track) {
@@ -1826,16 +1949,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         slider.style.backgroundRepeat = "no-repeat";
       }
     }
-    function getSliderThumbSize(slider) {
-      const style = window2.getComputedStyle?.(slider.parentElement || slider);
-      const parsed = Number.parseFloat(style?.getPropertyValue("--tm-thumb-size"));
-      return Number.isFinite(parsed) ? parsed : DEFAULT_VISUAL_THUMB_SIZE_PX;
-    }
-    function getThumbAlignedTrackStop(pct, thumbSize = DEFAULT_VISUAL_THUMB_SIZE_PX) {
+    function getThumbAlignedTrackStop(pct) {
       if (pct <= 0) return "0%";
       if (pct >= 100) return "100%";
-      const thumbOffset = thumbSize * (0.5 - pct / 100);
-      return `calc(${pct}% + ${thumbOffset.toFixed(2)}px)`;
+      const factor = Number((0.5 - pct / 100).toFixed(4));
+      if (factor === 0) return `${pct}%`;
+      return `calc(${pct}% + var(--tm-thumb-size, ${DEFAULT_VISUAL_THUMB_SIZE_PX}px) * ${factor})`;
     }
     function updateVolumeIndicator(overlay, value, muted) {
       if (!overlay) return;
@@ -1999,9 +2118,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       if (!tickOverlay || !ticks?.length) return false;
       const rect = tickOverlay.getBoundingClientRect?.();
       const scale = getTickOverlayScale(tickOverlay);
+      const rectLeft = Number(rect?.left) || 0;
       const width = (Number(rect?.width) || 0) / scale;
       const ratio = getDevicePixelRatio();
       const tickWidth = 1 / (ratio * scale);
+      const layoutKey = `${width.toFixed(3)}|${rectLeft.toFixed(3)}|${scale}|${ratio}|${ticks.length}`;
+      if (tickOverlay._tmLastTickLayout === layoutKey) return width > 0;
       tickOverlay.style.setProperty("--tm-slider-tick-width", formatCssPx(tickWidth));
       if (width <= 0) return false;
       ticks.forEach((tick) => {
@@ -2009,17 +2131,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         if (!Number.isFinite(pct)) return;
         const rawCenter = width * (pct / 100);
         const rawLeft = rawCenter - tickWidth / 2;
-        const rawScreenLeft = (Number(rect?.left) || 0) + rawLeft * scale;
+        const rawScreenLeft = rectLeft + rawLeft * scale;
         const snappedScreenLeft = Math.round(rawScreenLeft * ratio) / ratio;
-        const snappedLeft = (snappedScreenLeft - (Number(rect?.left) || 0)) / scale;
+        const snappedLeft = (snappedScreenLeft - rectLeft) / scale;
         tick.style.left = formatCssPx(snappedLeft);
       });
+      tickOverlay._tmLastTickLayout = layoutKey;
       tickOverlay.style.visibility = "";
       return true;
     }
     function populateSliderTicks(tickOverlay) {
       if (!tickOverlay) return;
       tickOverlay._tmSliderTicksCleanup?.();
+      delete tickOverlay._tmLastTickLayout;
       tickOverlay.textContent = "";
       const ticks = [];
       const fragment = document2.createDocumentFragment();
@@ -2142,6 +2266,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       setVolumeAppearance,
       isNormalizationEnabled,
       setNormalizationEnabled,
+      isNormalizationBoostEnabled = () => true,
+      setNormalizationBoostEnabled = () => {
+      },
       getNormalizationStatus,
       getNormalizationDetails,
       getVolumeStep,
@@ -2161,6 +2288,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       resetSavedSliderThicknessPercent,
       beginThicknessSliderPreview,
       endThicknessSliderPreview,
+      beginSizeSliderPreview,
+      endSizeSliderPreview,
       beginOpacitySliderPreview,
       endOpacitySliderPreview
     } = dependencies;
@@ -2193,14 +2322,27 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         });
       });
     }
+    function getNormalizationStatusState(status) {
+      if (status.startsWith("Active")) return "active";
+      if (status.includes("unavailable") || status.includes("Another audio processor")) return "error";
+      if (status.includes("Click the player")) return "warning";
+      return "idle";
+    }
     function syncNormalizationStatus(popup) {
       if (!popup) return;
       const normalizationStatus = popup.querySelector("#tm-volume-options-normalization-status");
       const status = getNormalizationStatus();
       if (normalizationStatus && normalizationStatus.textContent !== status) normalizationStatus.textContent = status;
-      if (normalizationStatus) normalizationStatus.dataset.state = status.startsWith("Active") ? "active" : "idle";
+      if (normalizationStatus) normalizationStatus.dataset.state = getNormalizationStatusState(status);
       const feedback = popup.querySelector(".tm-volume-options-normalization-feedback");
       if (feedback) feedback.hidden = !isNormalizationEnabled();
+      const boostList = popup.querySelector("#tm-volume-options-normalization-boost-list");
+      if (boostList) boostList.hidden = !isNormalizationEnabled();
+      const boostToggle = popup.querySelector("#tm-volume-options-normalization-boost");
+      if (boostToggle) {
+        boostToggle.hidden = !isNormalizationEnabled();
+        boostToggle.setAttribute("aria-checked", isNormalizationBoostEnabled() ? "true" : "false");
+      }
       const normalizationDetails = popup.querySelector("#tm-volume-options-normalization-details");
       const details = getNormalizationDetails();
       if (normalizationDetails) {
@@ -2396,6 +2538,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       toggle.setAttribute("aria-describedby", "tm-volume-options-normalization-help tm-volume-options-normalization-status");
       list.appendChild(toggle);
       section.appendChild(list);
+      const boostList = document2.createElement("div");
+      boostList.id = "tm-volume-options-normalization-boost-list";
+      boostList.className = "tm-volume-options-checklist";
+      boostList.hidden = !isNormalizationEnabled();
+      const boostToggle = createOptionsCheckboxRow(
+        "tm-volume-options-normalization-boost",
+        "Boost quiet audio",
+        isNormalizationBoostEnabled(),
+        setNormalizationBoostEnabled
+      );
+      boostToggle.hidden = !isNormalizationEnabled();
+      boostList.appendChild(boostToggle);
+      section.appendChild(boostList);
       const help = document2.createElement("p");
       help.id = "tm-volume-options-normalization-help";
       help.className = "tm-volume-options-help";
@@ -2580,6 +2735,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         getValue: getSavedOverlaySizePercent,
         setValue: setSavedOverlaySizePercent,
         resetValue: resetSavedOverlaySizePercent,
+        onPreviewStart: beginSizeSliderPreview,
+        onPreviewEnd: endSizeSliderPreview,
         getFillPercent: (pct) => pct - 100
       }));
       return section;
@@ -2725,14 +2882,18 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }
   function createVolumeSettings({
     document: document2,
+    window: hostWindow = document2?.defaultView,
     storage,
     userSettings,
     keys,
+    legacyCleanupKeys = [],
     defaults,
     overlayId,
     onPlacementChanged,
     onModeChanged,
     onNormalizationChanged = () => {
+    },
+    onExternalChange = () => {
     },
     clearExpandedHold,
     setOverlayExpanded,
@@ -2741,6 +2902,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }) {
     const sessionValues = /* @__PURE__ */ new Map();
     const pendingSizeFrames = /* @__PURE__ */ new WeakSet();
+    for (const legacyKey of legacyCleanupKeys) {
+      try {
+        storage?.removeItem?.(legacyKey);
+      } catch {
+      }
+    }
     const read = (key) => {
       const cached = sessionValues.get(key);
       if (cached?.unsaved) {
@@ -2871,6 +3038,17 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       write(keys.normalization, enabled ? "true" : "false");
       onNormalizationChanged();
     }
+    function isNormalizationBoostEnabled() {
+      const override = normalizeBooleanSetting(userSettings.normalizeBoostQuiet);
+      if (override !== null) return override;
+      if (!keys.normalizationBoost) return true;
+      const saved = normalizeBooleanSetting(read(keys.normalizationBoost));
+      return saved ?? true;
+    }
+    function setNormalizationBoostEnabled(enabled) {
+      if (keys.normalizationBoost) write(keys.normalizationBoost, enabled ? "true" : "false");
+      onNormalizationChanged();
+    }
     function isAlwaysExpandedEnabled() {
       const override = normalizeBooleanSetting(userSettings.alwaysExpanded);
       return override ?? read(keys.expanded) === "true";
@@ -2983,6 +3161,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       if (overlay?.dataset.tmOptionsPreview !== "thickness") return;
       restoreOverlayPreview(overlay);
     }
+    function beginSizeSliderPreview() {
+      const overlay = getOverlay();
+      if (!overlay || isAlwaysExpandedEnabled()) return;
+      overlay.dataset.tmOptionsPreview = "size";
+      clearExpandedHold(overlay);
+      setOverlayExpanded(overlay, true, true);
+      updateOverlayOpacity(overlay);
+    }
+    function endSizeSliderPreview() {
+      const overlay = document2.getElementById(overlayId);
+      if (overlay?.dataset.tmOptionsPreview !== "size") return;
+      restoreOverlayPreview(overlay);
+    }
     function beginOpacitySliderPreview(focused) {
       const overlay = getOverlay();
       if (!overlay) return;
@@ -2997,7 +3188,58 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       restoreOverlayPreview(overlay);
     }
     function isOverlayInteractionFocused(overlay) {
-      return overlay?.dataset.tmOptionsPreview === "thickness" || overlay?.dataset.tmOptionsPreview === "opacity-active" || overlay?.dataset.tmDragging === "true" || overlay?.dataset.tmHovering === "true" || overlay?.matches?.(":hover") || overlay?.contains?.(document2.activeElement) && document2.activeElement.matches(":focus-visible");
+      return overlay?.dataset.tmOptionsPreview === "thickness" || overlay?.dataset.tmOptionsPreview === "size" || overlay?.dataset.tmOptionsPreview === "opacity-active" || overlay?.dataset.tmDragging === "true" || overlay?.dataset.tmHovering === "true" || overlay?.matches?.(":hover") || overlay?.contains?.(document2.activeElement) && document2.activeElement.matches(":focus-visible");
+    }
+    function syncFromStorage(changedKey = null) {
+      const watchedKeys = new Set(Object.values(keys).filter(Boolean));
+      if (changedKey !== null && !watchedKeys.has(changedKey)) return;
+      if (changedKey === null) {
+        for (const key of watchedKeys) {
+          if (!sessionValues.get(key)?.unsaved) sessionValues.delete(key);
+        }
+      } else if (!sessionValues.get(changedKey)?.unsaved) {
+        sessionValues.delete(changedKey);
+      }
+      const overlay = document2.getElementById(overlayId);
+      if (changedKey === null || changedKey === keys.mode) {
+        onModeChanged?.(getVolumeSliderMode());
+      }
+      if (changedKey === null || changedKey === keys.location) {
+        onPlacementChanged?.();
+      }
+      if (changedKey === null || changedKey === keys.appearance) {
+        updateOverlayAppearance(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.step || changedKey === keys.legacySnap) {
+        updateVolumeStepUi(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.expanded) {
+        const target = overlay || document2.getElementById(overlayId);
+        if (target) {
+          clearExpandedHold?.(target);
+          if (isAlwaysExpandedEnabled()) setOverlayExpanded?.(target, true);
+          else collapseOverlayIfIdle?.(target);
+        }
+      }
+      if (changedKey === null || changedKey === keys.idleOpacity || changedKey === keys.activeOpacity) {
+        updateOverlayOpacity(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.overlaySize) {
+        updateOverlaySize(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.sliderThickness) {
+        updateSliderThickness(overlay || document2.getElementById(overlayId));
+      }
+      if (changedKey === null || changedKey === keys.normalization || changedKey === keys.normalizationBoost) {
+        onNormalizationChanged?.();
+      }
+      onExternalChange?.(changedKey);
+    }
+    if (hostWindow?.addEventListener) {
+      hostWindow.addEventListener("storage", (event) => {
+        if (storage && event.storageArea && event.storageArea !== storage) return;
+        syncFromStorage(event.key ?? null);
+      });
     }
     function setVolumeSliderMode(mode) {
       const normalizedMode = normalizeVolumeSliderMode(mode) || "on";
@@ -3009,6 +3251,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     return {
       isNormalizationEnabled,
       setNormalizationEnabled,
+      isNormalizationBoostEnabled,
+      setNormalizationBoostEnabled,
       getVolumeSliderMode,
       isSliderOnVideo,
       setSliderLocation,
@@ -3030,6 +3274,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       resetSavedSliderThicknessPercent,
       beginThicknessSliderPreview,
       endThicknessSliderPreview,
+      beginSizeSliderPreview,
+      endSizeSliderPreview,
       beginOpacitySliderPreview,
       endOpacitySliderPreview,
       updateSliderThickness,
@@ -3037,7 +3283,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       updateOverlayOpacity,
       setVolumeSliderMode,
       isOverlayEnabled,
-      isNativeVolumeReplacementEnabled
+      isNativeVolumeReplacementEnabled,
+      syncFromStorage
     };
   }
 
@@ -3065,6 +3312,10 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   function bindOptionsPopupKeyboard({ document: document2, popup, closePopup }) {
     const handler = (event) => {
       if (event.key === "Escape") {
+        try {
+          if (popup.querySelector("select:open")) return;
+        } catch {
+        }
         event.preventDefault();
         event.stopPropagation();
         closePopup(true);
@@ -3206,8 +3457,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             }
             #{{optionsButtonId}} svg {
                 display: block;
-                height: 24px;
-                width: 24px;
+                height: {{optionsIconSize}};
+                width: {{optionsIconSize}};
             }
             #{{optionsButtonId}} .tm-options-handle {
                 transform: translateX(0);
@@ -3358,6 +3609,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="active"]::before {
                 background: #60cf83;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="warning"]::before {
+                background: #f0b429;
+            }
+            #{{optionsPopupId}} #tm-volume-options-normalization-status[data-state="error"]::before {
+                background: #e85d5d;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
                 white-space: pre-line;
@@ -3680,9 +3937,20 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 width: 14px;
             }
         `;
-  function getPlatformOptionsCss(platform, closeHideControlsClass) {
+  function getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass) {
     if (platform === "twitch") {
-      return `            .tm-volume-options-controls-shell-hold,
+      return `            #${optionsButtonId}-wrapper {
+                align-items: center;
+                display: inline-flex;
+                flex: 0 0 auto;
+                position: relative;
+            }
+            #${optionsButtonId} {
+                align-items: center;
+                display: inline-flex;
+                justify-content: center;
+            }
+            .tm-volume-options-controls-shell-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold,
             [data-a-target="player-controls"].tm-volume-options-controls-hold #channel-player {
                 opacity: 1 !important;
@@ -3722,7 +3990,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       optionsButtonId,
       optionsPopupId,
       accentDark,
-      platformOptionsCss: getPlatformOptionsCss(platform, closeHideControlsClass)
+      optionsIconSize: platform === "twitch" ? "20px" : "24px",
+      platformOptionsCss: getPlatformOptionsCss(platform, optionsButtonId, closeHideControlsClass)
     });
   }
 
@@ -4121,7 +4390,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   function getSliderPlatformStyles(platform, overlayId) {
     if (platform !== "twitch") {
       return {
-        platformFootprintCss: "",
+        platformFootprintCss: `
+#movie_player.ytp-delhi-modern #${overlayId} .tm-volume-panel-bg {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+`,
         compactCss: "\n",
         smallDefaultSelectors: `#${overlayId}`,
         smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic`,
@@ -4554,7 +4828,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
 
   // src/platforms/twitch-audio-compatibility.js
   var buttons = /* @__PURE__ */ new WeakMap();
+  var lastOwnedState = /* @__PURE__ */ new WeakMap();
   var selector2 = '[data-a-target="seventv-player-audio-compressor-button"]';
+  var chatSelector = '.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
   var explanation = "7TV compressor unavailable while Volume Slider controls audio. Reload with Auto-normalize volume off to use it.";
   function registerExistingTwitchAudio(window2, video) {
     if (window2.document.querySelector('[data-a-target="seventv-player-audio-compressor-button"].is-active:not(.is-unavailable)')) {
@@ -4562,10 +4838,22 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     }
   }
   function syncTwitchAudioCompatibility(window2, video, mutations) {
-    if (mutations && !mutations.some(({ target, addedNodes }) => target.nodeType === 1 && target.closest(selector2) || [...addedNodes].some((node) => node.nodeType === 1 && (node.matches(selector2) || node.querySelector(selector2))))) {
-      return;
+    if (mutations) {
+      const relevant = mutations.some(({ target, addedNodes }) => {
+        if (target.nodeType === 1) {
+          if (target.closest(chatSelector)) return false;
+          if (target.closest(selector2)) return true;
+        }
+        return [...addedNodes].some((node) => node.nodeType === 1 && (node.matches(selector2) || node.querySelector(selector2)));
+      });
+      if (!relevant) return;
     }
     const owned = ownsMediaOutput(window2, video);
+    if (!mutations) {
+      const previous = lastOwnedState.get(window2);
+      if (previous && previous.video === video && previous.owned === owned) return;
+    }
+    lastOwnedState.set(window2, { video, owned });
     for (const button of window2.document.querySelectorAll(selector2)) {
       let saved = buttons.get(button);
       if (owned) {
@@ -4676,7 +4964,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
       volumeAppearance: "saved",
       // Loudness normalization: 'saved', true, or false. Default: off
-      normalizeVolume: "saved"
+      normalizeVolume: "saved",
+      // Boost quiet audio during normalization: 'saved', true, or false. Default: on
+      normalizeBoostQuiet: "saved"
     };
     let cachedApi = null;
     let cachedApiFromElement = null;
@@ -4703,12 +4993,14 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     const NAV_REATTACH_DELAY_MS = 700;
     const NAV_LATE_RESTORE_DELAY_MS = 4200;
     const NAV_DEBOUNCE_MS = 180;
-    const { isNormalizationEnabled, setNormalizationEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
+    const { isNormalizationEnabled, setNormalizationEnabled, isNormalizationBoostEnabled, setNormalizationBoostEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginSizeSliderPreview, endSizeSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
       document,
+      window,
       storage,
       userSettings: USER_SETTINGS,
       overlayId: OVERLAY_ID,
-      keys: { normalization: "tm-twitch-volume-slider-normalization", mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
+      keys: { normalization: "tm-twitch-volume-slider-normalization", normalizationBoost: "tm-twitch-volume-slider-normalization-boost", mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
+      legacyCleanupKeys: ["tm-twitch-overlay-enabled", "tm-twitch-volume-slider-replace-placement"],
       defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
       onPlacementChanged: () => {
         attachSliderIfPossible();
@@ -4723,6 +5015,10 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         refreshOptionsPopupState();
         updateOptionsButtonState();
         syncNormalization();
+      },
+      onExternalChange: () => {
+        refreshOptionsPopupState();
+        updateOptionsButtonState();
       },
       clearExpandedHold: (overlay) => clearExpandedHold(overlay),
       setOverlayExpanded: (overlay, expanded, force, options) => setOverlayExpanded(overlay, expanded, force, options),
@@ -4746,21 +5042,23 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     });
     function syncNormalization(video = overlayLifecycle.active?.root?._tmVolumeVideo || null) {
       const enabled = isNormalizationEnabled() && isOverlayEnabled();
+      normalizer.setBoostQuiet(isNormalizationBoostEnabled());
       normalizer.setEnabled(enabled);
       normalizer.bind(video);
       refreshOptionsPopupState();
       syncNormalizationIcon();
     }
     function syncNormalizationIcon() {
-      updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus());
+      updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus(), normalizer.getDetails());
     }
-    const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume } = createVolumePersistence({
+    const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume } = createVolumePersistence({
       window,
       storage,
       storageKey: STORAGE_KEY,
       debounceMs: STORAGE_WRITE_DEBOUNCE_MS,
       getVolumeStep
     });
+    const { readSavedMute, saveMute } = createMutePersistence({ storage, storageKey: MUTE_STORAGE_KEY });
     const makeControlsVisibilityManager = () => createTwitchControlsVisibilityManager({
       window,
       MutationObserver: window.MutationObserver,
@@ -4958,6 +5256,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     }
     function getTwitchPlayerApi(video) {
       try {
+        if (cachedApi && cachedApiFromElement?.isConnected && (!video || cachedApiFromElement === video || cachedApiFromElement.contains(video) || video.contains(cachedApiFromElement))) {
+          return cachedApi;
+        }
         const playerSel = 'div[data-a-target="player-overlay-click-handler"], [data-a-target="video-player"], .video-player';
         const player = getPlayerContainer(video);
         const candidates = [
@@ -5091,15 +5392,6 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         startStartupMuteGuard(video);
       }
     }
-    function readSavedMute() {
-      try {
-        const savedMute = localStorage.getItem(MUTE_STORAGE_KEY);
-        if (savedMute === "true") return true;
-        if (savedMute === "false") return false;
-      } catch (e) {
-      }
-      return null;
-    }
     function restoreSavedVolumeBeforeControls(video = getVideoElement()) {
       if (!video) return false;
       startupLockUntil = Math.max(startupLockUntil, Date.now() + 2e3);
@@ -5138,12 +5430,6 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     }
     function shouldHoldSavedMute(video) {
       return !!video?.isConnected && readSavedMute() === true && Date.now() > userIntentUntil;
-    }
-    function saveMute(muted) {
-      try {
-        localStorage.setItem(MUTE_STORAGE_KEY, muted ? "true" : "false");
-      } catch (e) {
-      }
     }
     function markUserVolumeIntent() {
       cancelDelayedFirstAttachRestore();
@@ -5215,30 +5501,20 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       wrapper?.remove();
       wrapper = document.createElement("div");
       wrapper.id = `${OPTIONS_BUTTON_ID}-wrapper`;
-      wrapper.className = "InjectLayout-sc-1i43xsx-0 iDMNUO";
-      const inner = document.createElement("div");
-      inner.className = "Layout-sc-1xcs6mc-0 ScLayoutCssVars-sc-1pn65j5-0 jfyitl kDsKkP";
       const btn = document.createElement("button");
       btn.id = OPTIONS_BUTTON_ID;
       btn.type = "button";
       btn.className = settingsBtn.className || "ScCoreButton-sc-ocjdkq-0 ScButtonIcon-sc-9yap0r-0";
       btn.setAttribute("aria-haspopup", "true");
       btn.setAttribute("aria-expanded", "false");
-      const figure = document.createElement("div");
-      figure.className = "ButtonIconFigure-sc-1emm8lf-0 lnTwMD";
-      const svgWrap = document.createElement("div");
-      svgWrap.className = "ScSvgWrapper-sc-wkgzod-0 kccyMt tw-svg";
-      svgWrap.appendChild(createOptionsButtonIconSvg(document));
-      figure.appendChild(svgWrap);
-      btn.appendChild(figure);
+      btn.appendChild(createOptionsButtonIconSvg(document));
       updateOptionsButtonState(btn);
       btn.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
         toggleVolumeOptionsPopup();
       });
-      inner.appendChild(btn);
-      wrapper.appendChild(inner);
+      wrapper.appendChild(btn);
       host.insertBefore(wrapper, settingsWrapper);
     }
     function isOptionsButtonInPreferredSlot() {
@@ -5273,6 +5549,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       setVolumeAppearance,
       isNormalizationEnabled,
       setNormalizationEnabled,
+      isNormalizationBoostEnabled,
+      setNormalizationBoostEnabled,
       getNormalizationStatus: () => normalizer.getStatus(),
       getNormalizationDetails: () => normalizer.getDetails(),
       getVolumeStep,
@@ -5292,6 +5570,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       resetSavedSliderThicknessPercent,
       beginThicknessSliderPreview,
       endThicknessSliderPreview,
+      beginSizeSliderPreview,
+      endSizeSliderPreview,
       beginOpacitySliderPreview,
       endOpacitySliderPreview
     });
@@ -5649,12 +5929,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         playerWasLastPressed = !!activePlayer?.contains?.(event.target);
       };
       document.addEventListener("pointerdown", trackLastPressedArea, true);
+      const isEditableTarget = (target) => target instanceof window.Element && (target.isContentEditable || !!target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'));
       const applyPlayerKeyboardVolumeStep = (event) => {
         if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         if (isOptionsPopupOpen()) return;
-        const target = event.target;
-        if (target instanceof window.Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        if (isEditableTarget(event.target)) return;
         const activePlayer = getPlayerContainer(video) || player;
         if (!playerWasLastPressed && !activePlayer?.contains?.(document.activeElement)) return;
         applyKeyboardVolumeStep(event);
@@ -5671,6 +5951,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           } else {
             video.pause();
           }
+        } else if (key === "m") {
+          markUserVolumeIntent();
+          toggleMute(video);
+          saveMute(isMuted(video));
+          setSliderFromPlayer(slider, label, video);
+          keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
         } else {
           applyKeyboardVolumeStep({ key, preventDefault() {
           }, stopPropagation() {
@@ -5680,7 +5966,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       window.addEventListener("message", onExtensionKey);
       cleanupRegistry.add(() => window.removeEventListener("message", onExtensionKey));
       cleanupRegistry.add(bindWheelVolumeStep({
-        target: iconCell,
+        target: overlay,
         slider,
         getVolumeStep,
         beforeApply: () => markUserVolumeIntent(),
@@ -5786,12 +6072,12 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         }
       }));
       const onNativeMuteInput = (event) => {
-        if (isOptionsPopupOpen() || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (isOptionsPopupOpen() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
         const target = event.target;
-        if (!(target instanceof window.Element) || target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+        if (!(target instanceof window.Element) || isEditableTarget(target)) return;
         const activePlayer = getPlayerContainer(video) || player;
         const muteButton = event.type === "click" && target.closest('[data-a-target="player-mute-unmute-button"]') && activePlayer.contains(target);
-        const muteKey = event.type === "keydown" && event.key.toLowerCase() === "m";
+        const muteKey = event.type === "keydown" && !event.repeat && event.key.toLowerCase() === "m";
         if (!muteButton && !muteKey) return;
         const before = isMuted(video);
         markUserVolumeIntent();
@@ -5862,6 +6148,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     }
     function disposeActiveOverlay() {
       normalizer.bind(null);
+      flushScheduledSaveVolume();
       stopOptionsPreview();
       cancelDelayedFirstAttachRestore();
       overlayLifecycle.dispose();
@@ -5951,10 +6238,11 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     }
     function handleAttachObserverMutations(mutations) {
       syncTwitchAudioCompatibility(window, getVideoElement(), mutations);
+      const ignoredSelector = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
       const playerSelector = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
       const relevant = mutations.some(({ target, addedNodes, removedNodes }) => {
         if (!addedNodes.length && !removedNodes.length) return false;
-        if (target.nodeType === 1 && target.closest("#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback]")) return false;
+        if (target.nodeType === 1 && target.closest(ignoredSelector)) return false;
         if (target.nodeType === 1 && target.closest(playerSelector)) return true;
         return [...addedNodes, ...removedNodes].some((node) => node.nodeType === 1 && (node.matches(playerSelector + ",video") || node.querySelector(playerSelector + ",video")));
       });

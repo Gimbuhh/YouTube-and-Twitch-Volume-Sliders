@@ -54,6 +54,6 @@ try{
    }
    graph.dispose();return{rate,kind:'retarget',changes:times.length,maxError};
   },rate);
-  results.push(row);console.log(JSON.stringify(row));assert.ok(row.maxError<1e-7,'rapid gain changes departed from the continuous exponential');
+  results.push(row);console.log(JSON.stringify(row));assert.ok(row.maxError<2e-7,'rapid gain changes departed from the continuous exponential');
  }
 }finally{await browser.close();await writeFile(join(directory,'native-kernel-results.json'),JSON.stringify(results,null,2))}

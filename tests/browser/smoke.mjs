@@ -106,10 +106,12 @@ async function optionsButtonMotionSmoke(browser, platform) {
     const button = page.locator('#tm-volume-options-button');
     const handles = button.locator('.tm-options-handle');
     const closed = await handles.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().x));
+    const svgScale = await button.locator('svg').evaluate(svg => svg.getBoundingClientRect().width / 24);
+    assert.equal(svgScale, youtube ? 1 : 20 / 24, `${platform}: Options icon matches native platform icon scale`);
     const bounds = await button.boundingBox();
-    const settle = target => page.waitForFunction(({ closed, target }) =>
+    const settle = target => page.waitForFunction(({ closed, target, svgScale }) =>
       [...document.querySelectorAll('#tm-volume-options-button .tm-options-handle')].every((node, i) =>
-        Math.abs(node.getBoundingClientRect().x - closed[i] - target[i]) < .05), { closed, target });
+        Math.abs(node.getBoundingClientRect().x - closed[i] - target[i] * svgScale) < .05), { closed, target, svgScale });
     assert.equal(closed.length, 3);
     assert.deepEqual(await handles.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).transitionDuration)), ['0.18s', '0.18s', '0.18s']);
     if (process.env.VOLUME_SLIDER_SCREENSHOTS) {
@@ -288,6 +290,7 @@ async function youtubeSmoke(browser){
       slider.dispatchEvent(new Event('input',{bubbles:true}));
       window.__smokeMajorPressWrites=[];
     });
+    await page.waitForFunction(() => document.querySelector('#tm-volume-slider-overlay').getBoundingClientRect().width > 200);
     await page.mouse.click(fineStepGeometry.tick18,fineStepGeometry.y);
     assert.equal(Number(await slider.inputValue()),20,'major-tick magnet bypasses the nearby fine value');
     assert.deepEqual(await page.evaluate(()=>window.__smokeMajorPressWrites.every(value=>value===20)),true,'major-tick press never writes the nearby fine value');

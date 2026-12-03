@@ -5,13 +5,16 @@ export function createOptionsUi(dependencies) {
     document, optionsPopupId: OPTIONS_POPUP_ID, refreshOptionsPopupState,
     getVolumeSliderMode, setVolumeSliderMode,
     getVolumeAppearance, setVolumeAppearance,
-    isNormalizationEnabled, setNormalizationEnabled, getNormalizationStatus, getNormalizationDetails,
+    isNormalizationEnabled, setNormalizationEnabled,
+    isNormalizationBoostEnabled = () => true, setNormalizationBoostEnabled = () => {},
+    getNormalizationStatus, getNormalizationDetails,
     getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled,
     isSliderOnVideo, setSliderLocation, getSavedOverlayOpacityPercent,
     setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent,
     getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent,
     getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent,
     beginThicknessSliderPreview, endThicknessSliderPreview,
+    beginSizeSliderPreview, endSizeSliderPreview,
     beginOpacitySliderPreview, endOpacitySliderPreview
   } = dependencies;
 
@@ -48,14 +51,28 @@ export function createOptionsUi(dependencies) {
         });
     }
 
+    function getNormalizationStatusState(status) {
+        if (status.startsWith('Active')) return 'active';
+        if (status.includes('unavailable') || status.includes('Another audio processor')) return 'error';
+        if (status.includes('Click the player')) return 'warning';
+        return 'idle';
+    }
+
     function syncNormalizationStatus(popup) {
         if (!popup) return;
         const normalizationStatus = popup.querySelector('#tm-volume-options-normalization-status');
         const status = getNormalizationStatus();
         if (normalizationStatus && normalizationStatus.textContent !== status) normalizationStatus.textContent = status;
-        if (normalizationStatus) normalizationStatus.dataset.state = status.startsWith('Active') ? 'active' : 'idle';
+        if (normalizationStatus) normalizationStatus.dataset.state = getNormalizationStatusState(status);
         const feedback = popup.querySelector('.tm-volume-options-normalization-feedback');
         if (feedback) feedback.hidden = !isNormalizationEnabled();
+        const boostList = popup.querySelector('#tm-volume-options-normalization-boost-list');
+        if (boostList) boostList.hidden = !isNormalizationEnabled();
+        const boostToggle = popup.querySelector('#tm-volume-options-normalization-boost');
+        if (boostToggle) {
+            boostToggle.hidden = !isNormalizationEnabled();
+            boostToggle.setAttribute('aria-checked', isNormalizationBoostEnabled() ? 'true' : 'false');
+        }
         const normalizationDetails = popup.querySelector('#tm-volume-options-normalization-details');
         const details = getNormalizationDetails();
         if (normalizationDetails) {
@@ -279,6 +296,17 @@ export function createOptionsUi(dependencies) {
         toggle.setAttribute('aria-describedby', 'tm-volume-options-normalization-help tm-volume-options-normalization-status');
         list.appendChild(toggle);
         section.appendChild(list);
+        const boostList = document.createElement('div');
+        boostList.id = 'tm-volume-options-normalization-boost-list';
+        boostList.className = 'tm-volume-options-checklist';
+        boostList.hidden = !isNormalizationEnabled();
+        const boostToggle = createOptionsCheckboxRow(
+            'tm-volume-options-normalization-boost', 'Boost quiet audio',
+            isNormalizationBoostEnabled(), setNormalizationBoostEnabled
+        );
+        boostToggle.hidden = !isNormalizationEnabled();
+        boostList.appendChild(boostToggle);
+        section.appendChild(boostList);
         const help = document.createElement('p');
         help.id = 'tm-volume-options-normalization-help';
         help.className = 'tm-volume-options-help';
@@ -481,6 +509,8 @@ export function createOptionsUi(dependencies) {
             getValue: getSavedOverlaySizePercent,
             setValue: setSavedOverlaySizePercent,
             resetValue: resetSavedOverlaySizePercent,
+            onPreviewStart: beginSizeSliderPreview,
+            onPreviewEnd: endSizeSliderPreview,
             getFillPercent: (pct) => pct - 100
         }));
         return section;

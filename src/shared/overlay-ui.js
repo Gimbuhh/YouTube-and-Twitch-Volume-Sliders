@@ -58,12 +58,11 @@ export function createOverlayUi(dependencies) {
         const pct = Math.min(Math.max(value, 0), 100);
         const fadeStart = Math.max(0, pct - 1);
         const fadeEnd = Math.min(100, pct + 1);
-        const thumbSize = getSliderThumbSize(slider);
         const background = `linear-gradient(to right,
             ${VOLUME_ACCENT_LIGHT} 0%,
-            ${VOLUME_ACCENT_DARK} ${getThumbAlignedTrackStop(fadeStart, thumbSize)},
-            ${VOLUME_ACCENT_MID} ${getThumbAlignedTrackStop(pct, thumbSize)},
-            rgba(255, 255, 255, 0.15) ${getThumbAlignedTrackStop(fadeEnd, thumbSize)},
+            ${VOLUME_ACCENT_DARK} ${getThumbAlignedTrackStop(fadeStart)},
+            ${VOLUME_ACCENT_MID} ${getThumbAlignedTrackStop(pct)},
+            rgba(255, 255, 255, 0.15) ${getThumbAlignedTrackStop(fadeEnd)},
             rgba(255, 255, 255, 0.15) 100%)`;
         const track = slider.parentElement?.querySelector?.('.tm-slider-track');
         if (track) {
@@ -77,17 +76,12 @@ export function createOverlayUi(dependencies) {
         }
     }
 
-    function getSliderThumbSize(slider) {
-        const style = window.getComputedStyle?.(slider.parentElement || slider);
-        const parsed = Number.parseFloat(style?.getPropertyValue('--tm-thumb-size'));
-        return Number.isFinite(parsed) ? parsed : DEFAULT_VISUAL_THUMB_SIZE_PX;
-    }
-
-    function getThumbAlignedTrackStop(pct, thumbSize = DEFAULT_VISUAL_THUMB_SIZE_PX) {
+    function getThumbAlignedTrackStop(pct) {
         if (pct <= 0) return '0%';
         if (pct >= 100) return '100%';
-        const thumbOffset = thumbSize * (0.5 - (pct / 100));
-        return `calc(${pct}% + ${thumbOffset.toFixed(2)}px)`;
+        const factor = Number((0.5 - (pct / 100)).toFixed(4));
+        if (factor === 0) return `${pct}%`;
+        return `calc(${pct}% + var(--tm-thumb-size, ${DEFAULT_VISUAL_THUMB_SIZE_PX}px) * ${factor})`;
     }
 
     function updateVolumeIndicator(overlay, value, muted) {
@@ -275,9 +269,12 @@ export function createOverlayUi(dependencies) {
         if (!tickOverlay || !ticks?.length) return false;
         const rect = tickOverlay.getBoundingClientRect?.();
         const scale = getTickOverlayScale(tickOverlay);
+        const rectLeft = Number(rect?.left) || 0;
         const width = (Number(rect?.width) || 0) / scale;
         const ratio = getDevicePixelRatio();
         const tickWidth = 1 / (ratio * scale);
+        const layoutKey = `${width.toFixed(3)}|${rectLeft.toFixed(3)}|${scale}|${ratio}|${ticks.length}`;
+        if (tickOverlay._tmLastTickLayout === layoutKey) return width > 0;
         tickOverlay.style.setProperty('--tm-slider-tick-width', formatCssPx(tickWidth));
         if (width <= 0) return false;
 
@@ -286,11 +283,12 @@ export function createOverlayUi(dependencies) {
             if (!Number.isFinite(pct)) return;
             const rawCenter = width * (pct / 100);
             const rawLeft = rawCenter - (tickWidth / 2);
-            const rawScreenLeft = (Number(rect?.left) || 0) + (rawLeft * scale);
+            const rawScreenLeft = rectLeft + (rawLeft * scale);
             const snappedScreenLeft = Math.round(rawScreenLeft * ratio) / ratio;
-            const snappedLeft = (snappedScreenLeft - (Number(rect?.left) || 0)) / scale;
+            const snappedLeft = (snappedScreenLeft - rectLeft) / scale;
             tick.style.left = formatCssPx(snappedLeft);
         });
+        tickOverlay._tmLastTickLayout = layoutKey;
         tickOverlay.style.visibility = '';
         return true;
     }
@@ -298,6 +296,7 @@ export function createOverlayUi(dependencies) {
     function populateSliderTicks(tickOverlay) {
         if (!tickOverlay) return;
         tickOverlay._tmSliderTicksCleanup?.();
+        delete tickOverlay._tmLastTickLayout;
         tickOverlay.textContent = '';
         const ticks = [];
         const fragment = document.createDocumentFragment();

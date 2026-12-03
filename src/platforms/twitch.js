@@ -7,7 +7,7 @@ import { updateNormalizationIcon } from '../shared/normalization-ui.js';
 import { createOverlayUi, createVolumeOverlay } from '../shared/overlay-ui.js';
 import { createOptionsUi } from '../shared/options-ui.js';
 import { createVolumeSettings } from '../shared/settings.js';
-import { clampVolume, createVolumePersistence, snapToStep, stepVolume } from '../shared/volume.js';
+import { clampVolume, createMutePersistence, createVolumePersistence, snapToStep } from '../shared/volume.js';
 import { bindOptionsPopupKeyboard, createOptionsButtonIconSvg } from '../shared/options.js';
 import { createCleanupRegistry, createOverlayLifecycle, createVideoLocator } from '../shared/lifecycle.js';
 import { installOptionsStyles } from '../shared/options-styles.js';
@@ -91,7 +91,9 @@ export function startTwitchVolumeSlider() {
         // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
         volumeAppearance: 'saved',
         // Loudness normalization: 'saved', true, or false. Default: off
-        normalizeVolume: 'saved'
+        normalizeVolume: 'saved',
+        // Boost quiet audio during normalization: 'saved', true, or false. Default: on
+        normalizeBoostQuiet: 'saved'
     };
 
     let cachedApi = null;
@@ -124,13 +126,15 @@ export function startTwitchVolumeSlider() {
     // Overlay State
     // -------------------------------
 
-    const { isNormalizationEnabled, setNormalizationEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
-        document, storage, userSettings: USER_SETTINGS, overlayId: OVERLAY_ID,
-        keys: { normalization: 'tm-twitch-volume-slider-normalization', mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
+    const { isNormalizationEnabled, setNormalizationEnabled, isNormalizationBoostEnabled, setNormalizationBoostEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginSizeSliderPreview, endSizeSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
+        document, window, storage, userSettings: USER_SETTINGS, overlayId: OVERLAY_ID,
+        keys: { normalization: 'tm-twitch-volume-slider-normalization', normalizationBoost: 'tm-twitch-volume-slider-normalization-boost', mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
+        legacyCleanupKeys: ['tm-twitch-overlay-enabled', 'tm-twitch-volume-slider-replace-placement'],
         defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
         onPlacementChanged: () => { attachSliderIfPossible(); applyNativeVolumeVisibility(); },
         onNormalizationChanged: () => syncNormalization(),
         onModeChanged: (mode) => { if (mode === 'off') removeOverlay(); else attachSliderIfPossible(); applyNativeVolumeVisibility(); injectVolumeOptionsButton(); refreshOptionsPopupState(); updateOptionsButtonState(); syncNormalization(); },
+        onExternalChange: () => { refreshOptionsPopupState(); updateOptionsButtonState(); },
         clearExpandedHold: (overlay) => clearExpandedHold(overlay),
         setOverlayExpanded: (overlay, expanded, force, options) => setOverlayExpanded(overlay, expanded, force, options),
         collapseOverlayIfIdle: overlay => collapseOverlayIfIdle(overlay),
@@ -147,6 +151,7 @@ export function startTwitchVolumeSlider() {
 
     function syncNormalization(video = overlayLifecycle.active?.root?._tmVolumeVideo || null) {
         const enabled = isNormalizationEnabled() && isOverlayEnabled();
+        normalizer.setBoostQuiet(isNormalizationBoostEnabled());
         normalizer.setEnabled(enabled);
         normalizer.bind(video);
         refreshOptionsPopupState();
@@ -154,13 +159,14 @@ export function startTwitchVolumeSlider() {
     }
 
     function syncNormalizationIcon() {
-        updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus());
+        updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus(), normalizer.getDetails());
     }
 
-    const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume } = createVolumePersistence({
+    const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume } = createVolumePersistence({
         window, storage, storageKey: STORAGE_KEY, debounceMs: STORAGE_WRITE_DEBOUNCE_MS,
         getVolumeStep
     });
+    const { readSavedMute, saveMute } = createMutePersistence({ storage, storageKey: MUTE_STORAGE_KEY });
     const makeControlsVisibilityManager = () => createTwitchControlsVisibilityManager({
             window,
             MutationObserver: window.MutationObserver,
@@ -430,6 +436,10 @@ export function startTwitchVolumeSlider() {
      */
     function getTwitchPlayerApi(video) {
         try {
+            if (cachedApi && cachedApiFromElement?.isConnected &&
+                (!video || cachedApiFromElement === video || cachedApiFromElement.contains(video) || video.contains(cachedApiFromElement))) {
+                return cachedApi;
+            }
             const playerSel = 'div[data-a-target="player-overlay-click-handler"], [data-a-target="video-player"], .video-player';
             const player = getPlayerContainer(video);
             const candidates = [
@@ -590,15 +600,6 @@ export function startTwitchVolumeSlider() {
         }
     }
 
-    function readSavedMute() {
-        try {
-            const savedMute = localStorage.getItem(MUTE_STORAGE_KEY);
-            if (savedMute === 'true') return true;
-            if (savedMute === 'false') return false;
-        } catch (e) { /* ignore storage errors */ }
-        return null;
-    }
-
     function restoreSavedVolumeBeforeControls(video = getVideoElement()) {
         if (!video) return false;
         startupLockUntil = Math.max(startupLockUntil, Date.now() + 2000);
@@ -641,15 +642,6 @@ export function startTwitchVolumeSlider() {
 
     function shouldHoldSavedMute(video) {
         return !!video?.isConnected && readSavedMute() === true && Date.now() > userIntentUntil;
-    }
-
-    /**
-     * Save mute state to localStorage.
-     */
-    function saveMute(muted) {
-        try {
-            localStorage.setItem(MUTE_STORAGE_KEY, muted ? 'true' : 'false');
-        } catch (e) { /* ignore storage errors */ }
     }
 
     function markUserVolumeIntent() {
@@ -716,10 +708,6 @@ export function startTwitchVolumeSlider() {
 
         wrapper = document.createElement('div');
         wrapper.id = `${OPTIONS_BUTTON_ID}-wrapper`;
-        wrapper.className = 'InjectLayout-sc-1i43xsx-0 iDMNUO';
-
-        const inner = document.createElement('div');
-        inner.className = 'Layout-sc-1xcs6mc-0 ScLayoutCssVars-sc-1pn65j5-0 jfyitl kDsKkP';
 
         const btn = document.createElement('button');
         btn.id = OPTIONS_BUTTON_ID;
@@ -727,14 +715,7 @@ export function startTwitchVolumeSlider() {
         btn.className = settingsBtn.className || 'ScCoreButton-sc-ocjdkq-0 ScButtonIcon-sc-9yap0r-0';
         btn.setAttribute('aria-haspopup', 'true');
         btn.setAttribute('aria-expanded', 'false');
-
-        const figure = document.createElement('div');
-        figure.className = 'ButtonIconFigure-sc-1emm8lf-0 lnTwMD';
-        const svgWrap = document.createElement('div');
-        svgWrap.className = 'ScSvgWrapper-sc-wkgzod-0 kccyMt tw-svg';
-        svgWrap.appendChild(createOptionsButtonIconSvg(document));
-        figure.appendChild(svgWrap);
-        btn.appendChild(figure);
+        btn.appendChild(createOptionsButtonIconSvg(document));
         updateOptionsButtonState(btn);
 
         btn.addEventListener('click', (event) => {
@@ -743,8 +724,7 @@ export function startTwitchVolumeSlider() {
             toggleVolumeOptionsPopup();
         });
 
-        inner.appendChild(btn);
-        wrapper.appendChild(inner);
+        wrapper.appendChild(btn);
         host.insertBefore(wrapper, settingsWrapper);
     }
 
@@ -779,7 +759,9 @@ export function startTwitchVolumeSlider() {
         document, optionsPopupId: OPTIONS_POPUP_ID, refreshOptionsPopupState,
         getVolumeSliderMode, setVolumeSliderMode,
         getVolumeAppearance, setVolumeAppearance,
-        isNormalizationEnabled, setNormalizationEnabled, getNormalizationStatus: () => normalizer.getStatus(),
+        isNormalizationEnabled, setNormalizationEnabled,
+        isNormalizationBoostEnabled, setNormalizationBoostEnabled,
+        getNormalizationStatus: () => normalizer.getStatus(),
         getNormalizationDetails: () => normalizer.getDetails(),
         getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled,
         isSliderOnVideo, setSliderLocation, getSavedOverlayOpacityPercent,
@@ -787,6 +769,7 @@ export function startTwitchVolumeSlider() {
         getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent,
         getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent,
         beginThicknessSliderPreview, endThicknessSliderPreview,
+        beginSizeSliderPreview, endSizeSliderPreview,
         beginOpacitySliderPreview, endOpacitySliderPreview
     });
 
@@ -1187,12 +1170,16 @@ export function startTwitchVolumeSlider() {
         };
         document.addEventListener('pointerdown', trackLastPressedArea, true);
 
+        const isEditableTarget = (target) => target instanceof window.Element && (
+            target.isContentEditable ||
+            !!target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]')
+        );
+
         const applyPlayerKeyboardVolumeStep = (event) => {
             if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             if (isOptionsPopupOpen()) return;
-            const target = event.target;
-            if (target instanceof window.Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+            if (isEditableTarget(event.target)) return;
             const activePlayer = getPlayerContainer(video) || player;
             if (!playerWasLastPressed && !activePlayer?.contains?.(document.activeElement)) return;
             applyKeyboardVolumeStep(event);
@@ -1208,6 +1195,12 @@ export function startTwitchVolumeSlider() {
                 } else {
                     video.pause();
                 }
+            } else if (key === 'm') {
+                markUserVolumeIntent();
+                toggleMute(video);
+                saveMute(isMuted(video));
+                setSliderFromPlayer(slider, label, video);
+                keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
             } else {
                 applyKeyboardVolumeStep({ key, preventDefault() {}, stopPropagation() {} });
             }
@@ -1216,7 +1209,7 @@ export function startTwitchVolumeSlider() {
         cleanupRegistry.add(() => window.removeEventListener('message', onExtensionKey));
 
         cleanupRegistry.add(bindWheelVolumeStep({
-            target: iconCell,
+            target: overlay,
             slider,
             getVolumeStep,
             beforeApply: () => markUserVolumeIntent(),
@@ -1322,12 +1315,12 @@ export function startTwitchVolumeSlider() {
         cleanupRegistry.add(bindNativeVolumeInput({ window, video, player, selector: '[data-a-target="player-volume-slider"]', excludeSelector: '[data-a-target="player-mute-unmute-button"]', normalizer,
             onChange: () => { markUserVolumeIntent(); saveMute(isMuted(video)); onVideoVolumeChange(); } }));
         const onNativeMuteInput = event => {
-            if (isOptionsPopupOpen() || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (isOptionsPopupOpen() || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             const target = event.target;
-            if (!(target instanceof window.Element) || target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+            if (!(target instanceof window.Element) || isEditableTarget(target)) return;
             const activePlayer = getPlayerContainer(video) || player;
             const muteButton = event.type === 'click' && target.closest('[data-a-target="player-mute-unmute-button"]') && activePlayer.contains(target);
-            const muteKey = event.type === 'keydown' && event.key.toLowerCase() === 'm';
+            const muteKey = event.type === 'keydown' && !event.repeat && event.key.toLowerCase() === 'm';
             if (!muteButton && !muteKey) return;
             const before = isMuted(video);
             markUserVolumeIntent();
@@ -1403,6 +1396,7 @@ export function startTwitchVolumeSlider() {
 
     function disposeActiveOverlay() {
         normalizer.bind(null);
+        flushScheduledSaveVolume();
         stopOptionsPreview();
         cancelDelayedFirstAttachRestore();
         overlayLifecycle.dispose();
@@ -1509,10 +1503,11 @@ export function startTwitchVolumeSlider() {
         syncTwitchAudioCompatibility(window, getVideoElement(), mutations);
         // The body observer also discovers whole-player replacements. Chat and
         // our own slider/status updates do not require player layout or settings.
+        const ignoredSelector = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
         const playerSelector = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
         const relevant = mutations.some(({ target, addedNodes, removedNodes }) => {
             if (!addedNodes.length && !removedNodes.length) return false;
-            if (target.nodeType === 1 && target.closest('#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback]')) return false;
+            if (target.nodeType === 1 && target.closest(ignoredSelector)) return false;
             if (target.nodeType === 1 && target.closest(playerSelector)) return true;
             return [...addedNodes, ...removedNodes].some(node => node.nodeType === 1 &&
                 (node.matches(playerSelector + ',video') || node.querySelector(playerSelector + ',video')));

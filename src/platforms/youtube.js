@@ -6,7 +6,7 @@ import { updateNormalizationIcon } from '../shared/normalization-ui.js';
 import { createOverlayUi, createVolumeOverlay } from '../shared/overlay-ui.js';
 import { createOptionsUi } from '../shared/options-ui.js';
 import { createVolumeSettings } from '../shared/settings.js';
-import { clampVolume, createVolumePersistence, snapToStep } from '../shared/volume.js';
+import { clampVolume, createMutePersistence, createVolumePersistence, snapToStep, stepVolume } from '../shared/volume.js';
 import { bindOptionsPopupKeyboard, createOptionsButtonIconSvg } from '../shared/options.js';
 import { createCleanupRegistry, createOverlayLifecycle, createVideoLocator } from '../shared/lifecycle.js';
 import { createStyleElement } from '../shared/styles.js';
@@ -83,7 +83,9 @@ export function startYouTubeVolumeSlider() {
         // Volume icon style: 'saved', 'new', or 'classic'. Default: 'saved'
         volumeAppearance: 'saved',
         // Loudness normalization: 'saved', true, or false. Default: off
-        normalizeVolume: 'saved'
+        normalizeVolume: 'saved',
+        // Boost quiet audio during normalization: 'saved', true, or false. Default: on
+        normalizeBoostQuiet: 'saved'
     };
 
     let cachedYtPlayer = null;
@@ -96,6 +98,7 @@ export function startYouTubeVolumeSlider() {
     let attachBootstrapObserver = null;
     let playerControlsObserver = null;
     let playerControlsObserverTarget = null;
+    let activeOverlayLayoutHandler = null;
     let requestedVolumeIntent = null;
     const overlayLifecycle = createOverlayLifecycle();
     const { getVideoElement, resetVideoElement, ensurePlayerPositioning } = createVideoLocator(document, window);
@@ -104,13 +107,15 @@ export function startYouTubeVolumeSlider() {
     // Overlay + Options State
     // -------------------------------
 
-    const { isNormalizationEnabled, setNormalizationEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
-        document, storage, userSettings: USER_SETTINGS, overlayId: OVERLAY_ID,
-        keys: { normalization: 'tm-yt-volume-slider-normalization', mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
+    const { isNormalizationEnabled, setNormalizationEnabled, isNormalizationBoostEnabled, setNormalizationBoostEnabled, getVolumeSliderMode, isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance, updateOverlayAppearance, getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled, getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent, getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent, getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent, beginThicknessSliderPreview, endThicknessSliderPreview, beginSizeSliderPreview, endSizeSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview, updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode, isOverlayEnabled, isNativeVolumeReplacementEnabled } = createVolumeSettings({
+        document, window, storage, userSettings: USER_SETTINGS, overlayId: OVERLAY_ID,
+        keys: { normalization: 'tm-yt-volume-slider-normalization', normalizationBoost: 'tm-yt-volume-slider-normalization-boost', mode: VOLUME_MODE_KEY, location: SLIDER_LOCATION_KEY, step: VOLUME_STEP_KEY, legacySnap: LEGACY_SNAP_TO_5_KEY, expanded: ALWAYS_EXPANDED_KEY, idleOpacity: OVERLAY_OPACITY_IDLE_KEY, activeOpacity: OVERLAY_OPACITY_ACTIVE_KEY, overlaySize: OVERLAY_SIZE_KEY, sliderThickness: SLIDER_THICKNESS_KEY, appearance: VOLUME_APPEARANCE_KEY },
+        legacyCleanupKeys: ['tm-yt-overlay-enabled', 'tm-yt-volume-slider-replace-placement'],
         defaults: { idleOpacity: DEFAULT_OVERLAY_OPACITY_IDLE, activeOpacity: DEFAULT_OVERLAY_OPACITY_ACTIVE, overlaySize: DEFAULT_OVERLAY_SIZE, sliderThickness: DEFAULT_SLIDER_THICKNESS },
         onPlacementChanged: () => { attachSliderIfPossible(); applyNativeVolumeVisibility(); },
         onNormalizationChanged: () => syncNormalization(),
         onModeChanged: (mode) => { if (mode === 'off') removeOverlay(); else attachSliderIfPossible(); applyNativeVolumeVisibility(); injectVolumeOptionsButton(); refreshOptionsPopupState(); updateOptionsButtonState(); syncNormalization(); },
+        onExternalChange: () => { refreshOptionsPopupState(); updateOptionsButtonState(); },
         clearExpandedHold: (overlay) => clearExpandedHold(overlay),
         setOverlayExpanded: (overlay, expanded, force, options) => setOverlayExpanded(overlay, expanded, force, options),
         collapseOverlayIfIdle: overlay => collapseOverlayIfIdle(overlay),
@@ -126,6 +131,7 @@ export function startYouTubeVolumeSlider() {
 
     function syncNormalization(video = overlayLifecycle.active?.root?._tmVolumeVideo || null, preferredVolume) {
         const enabled = isNormalizationEnabled() && isOverlayEnabled();
+        normalizer.setBoostQuiet(isNormalizationBoostEnabled());
         normalizer.setEnabled(enabled);
         normalizer.bind(video, preferredVolume);
         refreshOptionsPopupState();
@@ -133,13 +139,14 @@ export function startYouTubeVolumeSlider() {
     }
 
     function syncNormalizationIcon() {
-        updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus());
+        updateNormalizationIcon(document.getElementById(OVERLAY_ID), normalizer.getStatus(), normalizer.getDetails());
     }
 
     const { getSavedVolume, readSteppedSliderValue, saveVolume, scheduleSaveVolume, cancelScheduledSaveVolume, flushScheduledSaveVolume } = createVolumePersistence({
         window, storage, storageKey: STORAGE_KEY, debounceMs: STORAGE_WRITE_DEBOUNCE_MS,
         getVolumeStep
     });
+    const { readSavedMute, saveMute } = createMutePersistence({ storage, storageKey: MUTE_STORAGE_KEY });
 
     function shouldHideNativeVolume() {
         return isYouTubeSupportedPage() && isOverlayEnabled() && isNativeVolumeReplacementEnabled();
@@ -384,22 +391,14 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         if (value !== null) {
             setVolume(video, value);
         }
-        try {
-            const savedMute = localStorage.getItem(MUTE_STORAGE_KEY);
-            if (savedMute === 'true') {
-                setMuted(video, true);
-            } else if (savedMute === 'false') {
-                setMuted(video, false);
-            } else if (wasMuted && !isMuted(video)) {
-                setMuted(video, true);
-            }
-        } catch (e) { /* ignore storage errors */ }
-    }
-
-    function saveMute(muted) {
-        try {
-            localStorage.setItem(MUTE_STORAGE_KEY, muted ? 'true' : 'false');
-        } catch (e) { /* ignore storage errors */ }
+        const savedMute = readSavedMute();
+        if (savedMute === true) {
+            setMuted(video, true);
+        } else if (savedMute === false) {
+            setMuted(video, false);
+        } else if (wasMuted && !isMuted(video)) {
+            setMuted(video, true);
+        }
     }
 
     function setSliderFromPlayer(slider, label, video) {
@@ -520,7 +519,9 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         document, optionsPopupId: OPTIONS_POPUP_ID, refreshOptionsPopupState,
         getVolumeSliderMode, setVolumeSliderMode,
         getVolumeAppearance, setVolumeAppearance,
-        isNormalizationEnabled, setNormalizationEnabled, getNormalizationStatus: () => normalizer.getStatus(),
+        isNormalizationEnabled, setNormalizationEnabled,
+        isNormalizationBoostEnabled, setNormalizationBoostEnabled,
+        getNormalizationStatus: () => normalizer.getStatus(),
         getNormalizationDetails: () => normalizer.getDetails(),
         getVolumeStep, setVolumeStep, isAlwaysExpandedEnabled, setAlwaysExpandedEnabled,
         isSliderOnVideo, setSliderLocation, getSavedOverlayOpacityPercent,
@@ -528,6 +529,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent,
         getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent,
         beginThicknessSliderPreview, endThicknessSliderPreview,
+        beginSizeSliderPreview, endSizeSliderPreview,
         beginOpacitySliderPreview, endOpacitySliderPreview
     });
 
@@ -734,6 +736,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
             clearExpandedHold(overlay);
             setOverlayExpanded(overlay, false);
         }
+        activeOverlayLayoutHandler?.();
     }
 
     function ensurePlayerControlsObserver() {
@@ -846,7 +849,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         };
 
         cleanupRegistry.add(bindWheelVolumeStep({
-            target: iconCell,
+            target: overlay,
             slider,
             getVolumeStep,
             applyValue: applySliderValue
@@ -875,26 +878,36 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
             saveVolume(Number(slider.value) || 0);
         });
 
-        const applyKeyboardVolumeStep = (event, { markInteraction = true } = {}) => {
-            const direction = event.key === 'ArrowUp' ? 1 : event.key === 'ArrowDown' ? -1 : 0;
+        const applyKeyboardVolumeStep = (event, { markInteraction = true, useConfiguredStep = false } = {}) => {
+            const direction = event.key === 'ArrowUp' || (useConfiguredStep && event.key === 'ArrowRight') ? 1
+                : event.key === 'ArrowDown' || (useConfiguredStep && event.key === 'ArrowLeft') ? -1 : 0;
             if (!direction) return;
             event.preventDefault();
             event.stopPropagation();
             if (requestedVolumeIntent?.overlay === overlay) requestedVolumeIntent = null;
             const currentValue = Number(slider.value) || 0;
-            const nextValue = clampVolume(currentValue + (direction * KEYBOARD_VOLUME_STEP));
+            const nextValue = useConfiguredStep
+                ? stepVolume(currentValue, direction, getVolumeStep())
+                : clampVolume(currentValue + (direction * KEYBOARD_VOLUME_STEP));
             if (nextValue === currentValue) return;
             slider.value = String(nextValue);
             applySliderValue(nextValue, { markInteraction });
         };
-        slider.addEventListener('keydown', applyKeyboardVolumeStep);
+        slider.addEventListener('keydown', (event) => {
+            const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+            applyKeyboardVolumeStep(event, { useConfiguredStep: horizontal });
+        });
+
+        const isEditableTarget = (target) => !!(target?.isContentEditable ||
+            target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]'));
 
         const applyPlayerKeyboardVolumeInput = event => {
-            if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             const muteKey = event.key.toLowerCase() === 'm';
             if (!muteKey && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+            if (muteKey && event.repeat) return;
             if (isOptionsPopupOpen()) return;
-            if (event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+            if (isEditableTarget(event.target)) return;
             if (muteKey) {
                 // Own this shortcut just like the arrows, so YouTube cannot
                 // also display its native mute bezel for the same keypress.
@@ -943,21 +956,27 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         placeOverlay(overlay, player, controlsHost);
         if (initVol === null) setSliderFromPlayer(slider, label, video);
         else syncInitialSliderState(initVol, isMuted(video));
-        setOverlayExpanded(overlay, false, true);
         updateSliderThickness(overlay);
-        updateVideoOverlayPosition(overlay, player);
         const onLayoutChange = () => {
+            if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
+            if (isSliderOnVideo()) {
+                updateVideoOverlayPosition(overlay, player);
+            } else if (controlsHost && overlay.parentElement !== controlsHost) {
+                placeOverlay(overlay, player, controlsHost);
+            }
+        };
+        const onWindowResize = () => {
             if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
             placeOverlay(overlay, player, controlsHost);
         };
-        window.addEventListener('resize', onLayoutChange);
-        const controlsObserver = new MutationObserver(onLayoutChange);
-        controlsObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
+        window.addEventListener('resize', onWindowResize);
+        activeOverlayLayoutHandler = onLayoutChange;
+        ensurePlayerControlsObserver();
         const cleanup = () => {
             if (requestedVolumeIntent?.overlay === overlay) requestedVolumeIntent = null;
+            if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
             video.removeEventListener('volumechange', onVideoVolumeChange);
-            window.removeEventListener('resize', onLayoutChange);
-            controlsObserver.disconnect();
+            window.removeEventListener('resize', onWindowResize);
             cleanupRegistry.dispose();
             clearExpandedHold(overlay);
         };
@@ -1061,7 +1080,8 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
     let trailingAttachTimer = 0;
 
     function isYouTubeSupportedPage() {
-        return document.location.pathname === '/watch';
+        const pathname = document.location.pathname;
+        return pathname === '/watch' || pathname.startsWith('/live/');
     }
 
     function handleAttachObserverMutations(mutations) {

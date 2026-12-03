@@ -49,14 +49,17 @@ export function normalizeSliderThicknessPercent(value, fallback) {
 
 export function createVolumeSettings({
   document,
+  window: hostWindow = document?.defaultView,
   storage,
   userSettings,
   keys,
+  legacyCleanupKeys = [],
   defaults,
   overlayId,
   onPlacementChanged,
   onModeChanged,
   onNormalizationChanged = () => {},
+  onExternalChange = () => {},
   clearExpandedHold,
   setOverlayExpanded,
   collapseOverlayIfIdle,
@@ -64,6 +67,9 @@ export function createVolumeSettings({
 }) {
   const sessionValues = new Map();
   const pendingSizeFrames = new WeakSet();
+  for (const legacyKey of legacyCleanupKeys) {
+    try { storage?.removeItem?.(legacyKey); } catch { /* ignore blocked storage */ }
+  }
   const read = (key) => {
     const cached = sessionValues.get(key);
     // Unsaved choices own this session; stale storage must not revert them.
@@ -215,6 +221,19 @@ export function createVolumeSettings({
     onNormalizationChanged();
   }
 
+  function isNormalizationBoostEnabled() {
+    const override = normalizeBooleanSetting(userSettings.normalizeBoostQuiet);
+    if (override !== null) return override;
+    if (!keys.normalizationBoost) return true;
+    const saved = normalizeBooleanSetting(read(keys.normalizationBoost));
+    return saved ?? true;
+  }
+
+  function setNormalizationBoostEnabled(enabled) {
+    if (keys.normalizationBoost) write(keys.normalizationBoost, enabled ? 'true' : 'false');
+    onNormalizationChanged();
+  }
+
   function isAlwaysExpandedEnabled() {
     const override = normalizeBooleanSetting(userSettings.alwaysExpanded);
     return override ?? (read(keys.expanded) === 'true');
@@ -348,6 +367,21 @@ export function createVolumeSettings({
     restoreOverlayPreview(overlay);
   }
 
+  function beginSizeSliderPreview() {
+    const overlay = getOverlay();
+    if (!overlay || isAlwaysExpandedEnabled()) return;
+    overlay.dataset.tmOptionsPreview = 'size';
+    clearExpandedHold(overlay);
+    setOverlayExpanded(overlay, true, true);
+    updateOverlayOpacity(overlay);
+  }
+
+  function endSizeSliderPreview() {
+    const overlay = document.getElementById(overlayId);
+    if (overlay?.dataset.tmOptionsPreview !== 'size') return;
+    restoreOverlayPreview(overlay);
+  }
+
   function beginOpacitySliderPreview(focused) {
     const overlay = getOverlay();
     if (!overlay) return;
@@ -365,11 +399,66 @@ export function createVolumeSettings({
 
   function isOverlayInteractionFocused(overlay) {
     return overlay?.dataset.tmOptionsPreview === 'thickness' ||
+      overlay?.dataset.tmOptionsPreview === 'size' ||
       overlay?.dataset.tmOptionsPreview === 'opacity-active' ||
       overlay?.dataset.tmDragging === 'true' ||
       overlay?.dataset.tmHovering === 'true' ||
       overlay?.matches?.(':hover') ||
       (overlay?.contains?.(document.activeElement) && document.activeElement.matches(':focus-visible'));
+  }
+
+  function syncFromStorage(changedKey = null) {
+    const watchedKeys = new Set(Object.values(keys).filter(Boolean));
+    if (changedKey !== null && !watchedKeys.has(changedKey)) return;
+    if (changedKey === null) {
+      for (const key of watchedKeys) {
+        if (!sessionValues.get(key)?.unsaved) sessionValues.delete(key);
+      }
+    } else if (!sessionValues.get(changedKey)?.unsaved) {
+      sessionValues.delete(changedKey);
+    }
+
+    const overlay = document.getElementById(overlayId);
+    if (changedKey === null || changedKey === keys.mode) {
+      onModeChanged?.(getVolumeSliderMode());
+    }
+    if (changedKey === null || changedKey === keys.location) {
+      onPlacementChanged?.();
+    }
+    if (changedKey === null || changedKey === keys.appearance) {
+      updateOverlayAppearance(overlay || document.getElementById(overlayId));
+    }
+    if (changedKey === null || changedKey === keys.step || changedKey === keys.legacySnap) {
+      updateVolumeStepUi(overlay || document.getElementById(overlayId));
+    }
+    if (changedKey === null || changedKey === keys.expanded) {
+      const target = overlay || document.getElementById(overlayId);
+      if (target) {
+        clearExpandedHold?.(target);
+        if (isAlwaysExpandedEnabled()) setOverlayExpanded?.(target, true);
+        else collapseOverlayIfIdle?.(target);
+      }
+    }
+    if (changedKey === null || changedKey === keys.idleOpacity || changedKey === keys.activeOpacity) {
+      updateOverlayOpacity(overlay || document.getElementById(overlayId));
+    }
+    if (changedKey === null || changedKey === keys.overlaySize) {
+      updateOverlaySize(overlay || document.getElementById(overlayId));
+    }
+    if (changedKey === null || changedKey === keys.sliderThickness) {
+      updateSliderThickness(overlay || document.getElementById(overlayId));
+    }
+    if (changedKey === null || changedKey === keys.normalization || changedKey === keys.normalizationBoost) {
+      onNormalizationChanged?.();
+    }
+    onExternalChange?.(changedKey);
+  }
+
+  if (hostWindow?.addEventListener) {
+    hostWindow.addEventListener('storage', (event) => {
+      if (storage && event.storageArea && event.storageArea !== storage) return;
+      syncFromStorage(event.key ?? null);
+    });
   }
 
   function setVolumeSliderMode(mode) {
@@ -383,6 +472,7 @@ export function createVolumeSettings({
 
   return {
     isNormalizationEnabled, setNormalizationEnabled,
+    isNormalizationBoostEnabled, setNormalizationBoostEnabled,
     getVolumeSliderMode,
     isSliderOnVideo, setSliderLocation, getVolumeAppearance, setVolumeAppearance,
     updateOverlayAppearance, getVolumeStep, setVolumeStep,
@@ -390,8 +480,10 @@ export function createVolumeSettings({
     getSavedOverlayOpacityPercent, setSavedOverlayOpacityPercent, resetSavedOverlayOpacityPercent,
     getSavedOverlaySizePercent, setSavedOverlaySizePercent, resetSavedOverlaySizePercent,
     getSavedSliderThicknessPercent, setSavedSliderThicknessPercent, resetSavedSliderThicknessPercent,
-    beginThicknessSliderPreview, endThicknessSliderPreview, beginOpacitySliderPreview, endOpacitySliderPreview,
+    beginThicknessSliderPreview, endThicknessSliderPreview,
+    beginSizeSliderPreview, endSizeSliderPreview,
+    beginOpacitySliderPreview, endOpacitySliderPreview,
     updateSliderThickness, isOverlayInteractionFocused, updateOverlayOpacity, setVolumeSliderMode,
-    isOverlayEnabled, isNativeVolumeReplacementEnabled
+    isOverlayEnabled, isNativeVolumeReplacementEnabled, syncFromStorage
   };
 }

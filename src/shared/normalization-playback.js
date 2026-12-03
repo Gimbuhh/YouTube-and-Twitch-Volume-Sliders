@@ -5,12 +5,12 @@ import { acquireMediaOutput, mediaTransitionTime, waitForMediaRender } from './n
 
 // Native nodes process the player's own audio. Captured AudioData and worklets
 // are interchangeable analysis inputs, never playback renderers.
-export function createAudiblePlayback({ window, video, selected, onMetrics, onFailure }) {
+export function createAudiblePlayback({ window, video, selected, boostQuiet = true, onMetrics, onFailure }) {
   const output = acquireMediaOutput(window, video, {
     onPause: () => owned.setState({ selected, muted: video.muted, paused: true })
   }), { context } = output;
   let gate, graph, disposal, analysis, silenced;
-  const programme = createProgrammeState(selected);
+  const programme = createProgrammeState(selected, undefined, boostQuiet);
   let stopped = false, connected = false, node = null, reader = null, muted = true, paused = video.paused;
   let meterBackend = 'starting', rate = 0, samples = 0, hasFrame = false, lastReport = -Infinity;
 
@@ -45,6 +45,11 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
         }
         if (!native) await workletAnalysis();
       })().catch(fail);
+    },
+    setBoost(value) {
+      if (stopped) return;
+      programme.setBoost(value);
+      updateGain();
     },
     setState(next) {
       if (stopped) return;

@@ -397,7 +397,12 @@ const YOUTUBE_LABEL_VISUAL_CSS = "  font: 500 14px/40px \"YouTube Noto\", Roboto
 function getSliderPlatformStyles(platform, overlayId) {
   if (platform !== 'twitch') {
     return {
-      platformFootprintCss: '',
+      platformFootprintCss: `
+#movie_player.ytp-delhi-modern #${overlayId} .tm-volume-panel-bg {
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+`,
       compactCss: '\n',
       smallDefaultSelectors: `#${overlayId}`,
       smallClassicSelectors: `#${overlayId}.tm-volume-appearance-classic`,

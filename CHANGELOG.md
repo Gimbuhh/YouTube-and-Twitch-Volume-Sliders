@@ -2,6 +2,33 @@
 
 All notable changes to the maintained userscripts are documented here. Historical release notes from before the source project was established are preserved under `archive/legacy/`.
 
+## 3.1 - 2026-12-03
+
+### Added
+
+- **Both:** **Boost quiet audio** under General → Audio controls whether **Auto-normalize volume** boosts quiet audio (default on) or limits loud audio only.
+- **Both:** Settings synchronize across open tabs on the same site via browser storage events.
+- **YouTube:** Live stream watch URLs (`/live/...`) are supported alongside `/watch`.
+- **Twitch:** The `M` mute key relays through focused official Twitch extension overlays alongside `Space` and volume arrows.
+
+### Changed
+
+- **Both:** Wheel volume scrolling applies across the entire expanded volume pill rather than only the circular icon.
+- **Both:** The normalization waveform tooltip displays live output and selected levels while active, and the Options Audio status dot distinguishes active, idle, warning, and error states.
+- **Both:** Dragging **On-video size** previews the expanded volume pill live.
+- **Both:** Reduced main-thread overhead across idle paused tabs, live playback, typing/pointer gestures, slider dragging, tooltip observation, and Twitch chat mutations.
+- **YouTube:** The expanded pill applies a subtle frosted backdrop blur when YouTube's modern player layout is active.
+- **Twitch:** **Volume Slider Options** uses a 20 px icon matching native Twitch player controls and self-contained wrapper layout styling.
+
+### Fixed
+
+- **Both:** Pressing `Escape` while the **Mode** dropdown is open dismisses only the dropdown instead of closing **Volume Slider Options**.
+- **Both:** Held `M` key repeats no longer rapidly toggle mute, and shortcut filters consistently skip `contenteditable`, `role="textbox"`, and IME composition targets.
+- **Both:** Volume and mute choices fall back to in-memory session storage when browser storage is blocked, and obsolete legacy preference keys are removed on startup.
+- **Both:** Track fill alignment stays accurate immediately during **Bar thickness** and compact-layout updates without forced style reads.
+- **YouTube:** `ArrowLeft` and `ArrowRight` on the focused volume slider step cleanly at 2%, 5%, and 10% adjustment-step settings.
+- **Twitch:** Pending debounced volume writes flush on player disposal so quick channel changes do not drop recent adjustments.
+
 ## 3.0.1 - 2026-10-30
 
 ### Fixed
