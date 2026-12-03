@@ -91,6 +91,7 @@ export function startTwitchVolumeSlider() {
     let nativeSettingsObserverTarget = null;
     let delayedFirstAttachRestoreTimer = 0;
     let playerBoundaryResizeFrame = 0;
+    let activeOverlayLayoutHandler = null;
     const overlayLifecycle = createOverlayLifecycle();
     const { getVideoElement, resetVideoElement, ensurePlayerPositioning } = createVideoLocator(document, window);
     const USER_INTENT_GRACE_MS = 5000;
@@ -1139,7 +1140,7 @@ export function startTwitchVolumeSlider() {
             if (isOverlayInteractionFocused(overlay)) return;
             placeOverlay(overlay, activePlayer, getTwitchControlsHost(activePlayer));
         };
-        window.addEventListener('resize', onLayoutChange);
+        activeOverlayLayoutHandler = onLayoutChange;
         const controlsObserver = new MutationObserver(onLayoutChange);
         const controlsRootForLayout = getTwitchPlayerControlsRoot(player);
         const controlsForLayout = getTwitchPlayerControlsSection(player);
@@ -1157,8 +1158,8 @@ export function startTwitchVolumeSlider() {
         updateSliderThickness(overlay);
 
         const cleanup = () => {
+            if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
             video.removeEventListener('volumechange', onVideoVolumeChange);
-            window.removeEventListener('resize', onLayoutChange);
             document.removeEventListener('keydown', applyPlayerKeyboardVolumeStep, true);
             document.removeEventListener('pointerdown', trackLastPressedArea, true);
             controlsObserver.disconnect();
@@ -1275,22 +1276,46 @@ export function startTwitchVolumeSlider() {
         if (attachSliderIfPossible()) lastAttach = Date.now();
     }
 
+    const ATTACH_IGNORED_SELECTOR = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
+    const ATTACH_PLAYER_SELECTOR = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
+    const ATTACH_PLAYER_OR_VIDEO_SELECTOR = `${ATTACH_PLAYER_SELECTOR},video`;
+
+    function nodeListContainsPlayerOrVideo(nodes) {
+        for (const node of nodes) {
+            if (node.nodeType === 1 && (node.matches(ATTACH_PLAYER_OR_VIDEO_SELECTOR) || node.querySelector(ATTACH_PLAYER_OR_VIDEO_SELECTOR))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function handleAttachObserverMutations(mutations) {
-        syncTwitchAudioCompatibility(window, getVideoElement(), mutations);
-        // The body observer also discovers whole-player replacements. Chat and
-        // our own slider/status updates do not require player layout or settings.
-        const ignoredSelector = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
-        const playerSelector = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
-        const relevant = mutations.some(({ target, addedNodes, removedNodes }) => {
-            if (!addedNodes.length && !removedNodes.length) return false;
-            if (target.nodeType === 1 && target.closest(ignoredSelector)) return false;
-            if (target.nodeType === 1 && target.closest(playerSelector)) return true;
-            return [...addedNodes, ...removedNodes].some(node => node.nodeType === 1 &&
-                (node.matches(playerSelector + ',video') || node.querySelector(playerSelector + ',video')));
-        });
+        // The body observer also discovers whole-player replacements. Filter out
+        // chat and our own slider/status updates once before scanning controls.
+        let filtered = null;
+        for (const mutation of mutations) {
+            if (!mutation.addedNodes.length && !mutation.removedNodes.length) continue;
+            if (mutation.target.nodeType === 1 && mutation.target.closest(ATTACH_IGNORED_SELECTOR)) continue;
+            if (!filtered) filtered = [];
+            filtered.push(mutation);
+        }
+        if (!filtered) return;
+
+        syncTwitchAudioCompatibility(window, getVideoElement(), filtered);
+        let relevant = false;
+        for (const { target, addedNodes, removedNodes } of filtered) {
+            if (target.nodeType === 1 && target.closest(ATTACH_PLAYER_SELECTOR)) {
+                relevant = true;
+                break;
+            }
+            if (nodeListContainsPlayerOrVideo(addedNodes) || nodeListContainsPlayerOrVideo(removedNodes)) {
+                relevant = true;
+                break;
+            }
+        }
         if (!relevant) return;
 
-        const videoAdded = mutationAddsVideo(mutations);
+        const videoAdded = mutationAddsVideo(filtered);
         if (videoAdded && isOverlayEnabled() && isNormalizationEnabled()) {
             resetVideoElement();
             const video = getVideoElement();
@@ -1351,8 +1376,9 @@ export function startTwitchVolumeSlider() {
                 resetVideoElement();
                 attachSliderIfPossible();
                 applyNativeVolumeVisibility();
+                activeOverlayLayoutHandler?.();
             });
-        }, true);
+        }, { capture: true, passive: true });
     }
 
     function setupNavigationHandler() {

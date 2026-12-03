@@ -17,13 +17,20 @@ export function registerExistingTwitchAudio(window, video) {
 export function syncTwitchAudioCompatibility(window, video, mutations) {
   // Reuse the existing page observer without rescanning controls for chat traffic.
   if (mutations) {
-    const relevant = mutations.some(({ target, addedNodes }) => {
+    let relevant = false;
+    for (const { target, addedNodes } of mutations) {
       if (target.nodeType === 1) {
-        if (target.closest(chatSelector)) return false;
-        if (target.closest(selector)) return true;
+        if (target.closest(chatSelector)) continue;
+        if (target.closest(selector)) { relevant = true; break; }
       }
-      return [...addedNodes].some(node => node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector)));
-    });
+      for (const node of addedNodes) {
+        if (node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector))) {
+          relevant = true;
+          break;
+        }
+      }
+      if (relevant) break;
+    }
     if (!relevant) return;
   }
   const owned = ownsMediaOutput(window, video);

@@ -73,7 +73,8 @@ export function installPlayerTooltips(window, platform) {
   }
 
   function hide() {
-    window.clearTimeout(showTimer);
+    if (!showTimer && !observer && !tooltip && !target) { return; }
+    window.clearTimeout(showTimer); showTimer = null;
     observer?.disconnect(); observer = null;
     tooltip?.remove(); tooltip = null; target = null;
   }
@@ -155,9 +156,15 @@ export function installPlayerTooltips(window, platform) {
   }
   document.addEventListener('pointerover', event => {
     if (event.pointerType === 'touch') { return; }
-    const element = event.target.closest?.(selector);
+    const eventTarget = event.target;
+    if (!eventTarget || eventTarget.nodeType !== 1) { return; }
+    if (!target && platform === 'youtube') {
+      const player = document.getElementById('movie_player');
+      if (player && !player.contains(eventTarget)) { return; }
+    }
+    const element = eventTarget.closest?.(selector);
     if (element) { enter(element, platform === 'youtube' ? 0 : 200); }
-    else if (target && !target.contains(event.target)) { hide(); }
+    else if (target && !target.contains(eventTarget)) { hide(); }
   }, true);
   document.addEventListener('pointerout', event => {
     if (!target?.contains(event.target) || target.contains(event.relatedTarget)) { return; }
@@ -171,9 +178,10 @@ export function installPlayerTooltips(window, platform) {
   for (const type of ['pointerdown', 'click']) { document.addEventListener(type, hide, true); }
   document.addEventListener('keydown', event => { if (event.key === 'Escape') { hide(); } }, true);
   window.addEventListener('scroll', event => {
+    if (!target && !showTimer) { return; }
     // Scrolling elsewhere (including the volume slider) cannot move this anchor.
     if (event.target === document || event.target === window || event.target.contains?.(target)) { hide(); }
-  }, true);
-  window.addEventListener('resize', hide);
+  }, { capture: true, passive: true });
+  window.addEventListener('resize', hide, { passive: true });
   document.addEventListener('fullscreenchange', hide);
 }

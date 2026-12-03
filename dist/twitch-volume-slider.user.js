@@ -114,7 +114,11 @@
       return root;
     }
     function hide() {
+      if (!showTimer && !observer && !tooltip && !target) {
+        return;
+      }
       window2.clearTimeout(showTimer);
+      showTimer = null;
       observer?.disconnect();
       observer = null;
       tooltip?.remove();
@@ -210,10 +214,20 @@
       if (event.pointerType === "touch") {
         return;
       }
-      const element = event.target.closest?.(selector);
+      const eventTarget = event.target;
+      if (!eventTarget || eventTarget.nodeType !== 1) {
+        return;
+      }
+      if (!target && platform === "youtube") {
+        const player = document2.getElementById("movie_player");
+        if (player && !player.contains(eventTarget)) {
+          return;
+        }
+      }
+      const element = eventTarget.closest?.(selector);
       if (element) {
         enter(element, platform === "youtube" ? 0 : 200);
-      } else if (target && !target.contains(event.target)) {
+      } else if (target && !target.contains(eventTarget)) {
         hide();
       }
     }, true);
@@ -243,11 +257,14 @@
       }
     }, true);
     window2.addEventListener("scroll", (event) => {
+      if (!target && !showTimer) {
+        return;
+      }
       if (event.target === document2 || event.target === window2 || event.target.contains?.(target)) {
         hide();
       }
-    }, true);
-    window2.addEventListener("resize", hide);
+    }, { capture: true, passive: true });
+    window2.addEventListener("resize", hide, { passive: true });
     document2.addEventListener("fullscreenchange", hide);
   }
 
@@ -1242,19 +1259,19 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
   } }) {
     installMediaOutputGuard(window2);
     const retiring = /* @__PURE__ */ new WeakMap();
-    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null;
+    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null, lastUiState = null;
     const now = () => window2.performance.now();
     function report(next, immediate = false) {
       const changed = status !== next;
       status = next;
       schedule();
       if (!changed && !immediate && now() - lastUiAt < 500) return;
-      let diagnosticChanged = false;
+      const output = session ? session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)) : null;
       if (session) {
         const diagnostic = JSON.stringify({
           status,
           selected: session.preferred,
-          output: session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)),
+          output,
           backend: session.playback?.backend || "starting",
           context: session.playback?.context.state,
           metrics: session.metrics || null,
@@ -1262,14 +1279,16 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
         });
         if (diagnostic !== lastDiagnostic) {
           lastDiagnostic = diagnostic;
-          diagnosticChanged = true;
           window2.document.documentElement.dataset.tmAudioNormalization = diagnostic;
         }
       }
-      if (!changed && !immediate && !diagnosticChanged) {
+      const uiState = session ? `${status}|${session.preferred}|${output}|${session.sourceConflict ? 1 : 0}` : status;
+      const uiChanged = uiState !== lastUiState;
+      if (!changed && !immediate && !uiChanged) {
         lastUiAt = now();
         return;
       }
+      lastUiState = uiState;
       lastUiAt = now();
       onStatusChanged();
     }
@@ -3110,13 +3129,23 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }
   function syncTwitchAudioCompatibility(window2, video, mutations) {
     if (mutations) {
-      const relevant = mutations.some(({ target, addedNodes }) => {
+      let relevant = false;
+      for (const { target, addedNodes } of mutations) {
         if (target.nodeType === 1) {
-          if (target.closest(chatSelector)) return false;
-          if (target.closest(selector2)) return true;
+          if (target.closest(chatSelector)) continue;
+          if (target.closest(selector2)) {
+            relevant = true;
+            break;
+          }
         }
-        return [...addedNodes].some((node) => node.nodeType === 1 && (node.matches(selector2) || node.querySelector(selector2)));
-      });
+        for (const node of addedNodes) {
+          if (node.nodeType === 1 && (node.matches(selector2) || node.querySelector(selector2))) {
+            relevant = true;
+            break;
+          }
+        }
+        if (relevant) break;
+      }
       if (!relevant) return;
     }
     const owned = ownsMediaOutput(window2, video);
@@ -4971,11 +5000,14 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     );
   }
   function mutationAddsVideo(mutations) {
-    return mutations.some(
-      (mutation) => Array.from(mutation.addedNodes).some(
-        (node) => node.nodeType === 1 && (node.tagName === "VIDEO" || Boolean(node.querySelector?.("video")))
-      )
-    );
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType === 1 && (node.tagName === "VIDEO" || Boolean(node.querySelector?.("video")))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
   function createOptionsButtonController({
     document: document2,
@@ -5457,6 +5489,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     let nativeSettingsObserverTarget = null;
     let delayedFirstAttachRestoreTimer = 0;
     let playerBoundaryResizeFrame = 0;
+    let activeOverlayLayoutHandler = null;
     const overlayLifecycle = createOverlayLifecycle();
     const { getVideoElement, resetVideoElement, ensurePlayerPositioning } = createVideoLocator(document, window);
     const USER_INTENT_GRACE_MS = 5e3;
@@ -6371,7 +6404,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         if (isOverlayInteractionFocused(overlay)) return;
         placeOverlay(overlay, activePlayer, getTwitchControlsHost(activePlayer));
       };
-      window.addEventListener("resize", onLayoutChange);
+      activeOverlayLayoutHandler = onLayoutChange;
       const controlsObserver = new MutationObserver(onLayoutChange);
       const controlsRootForLayout = getTwitchPlayerControlsRoot(player);
       const controlsForLayout = getTwitchPlayerControlsSection(player);
@@ -6387,8 +6420,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       setOverlayExpanded(overlay, false, true);
       updateSliderThickness(overlay);
       const cleanup = () => {
+        if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
         video.removeEventListener("volumechange", onVideoVolumeChange);
-        window.removeEventListener("resize", onLayoutChange);
         document.removeEventListener("keydown", applyPlayerKeyboardVolumeStep, true);
         document.removeEventListener("pointerdown", trackLastPressedArea, true);
         controlsObserver.disconnect();
@@ -6489,18 +6522,40 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       resetVideoElement();
       if (attachSliderIfPossible()) lastAttach = Date.now();
     }
+    const ATTACH_IGNORED_SELECTOR = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
+    const ATTACH_PLAYER_SELECTOR = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
+    const ATTACH_PLAYER_OR_VIDEO_SELECTOR = `${ATTACH_PLAYER_SELECTOR},video`;
+    function nodeListContainsPlayerOrVideo(nodes) {
+      for (const node of nodes) {
+        if (node.nodeType === 1 && (node.matches(ATTACH_PLAYER_OR_VIDEO_SELECTOR) || node.querySelector(ATTACH_PLAYER_OR_VIDEO_SELECTOR))) {
+          return true;
+        }
+      }
+      return false;
+    }
     function handleAttachObserverMutations(mutations) {
-      syncTwitchAudioCompatibility(window, getVideoElement(), mutations);
-      const ignoredSelector = '#tm-volume-slider-overlay,#tm-volume-options-popup,[data-tm-volume-feedback],.chat-scrollable-area__message-container,[data-a-target="chat-scroller"],.chat-room,.chat-list';
-      const playerSelector = '.video-player,[data-a-target="video-player"],[data-a-target="player-overlay-click-handler"]';
-      const relevant = mutations.some(({ target, addedNodes, removedNodes }) => {
-        if (!addedNodes.length && !removedNodes.length) return false;
-        if (target.nodeType === 1 && target.closest(ignoredSelector)) return false;
-        if (target.nodeType === 1 && target.closest(playerSelector)) return true;
-        return [...addedNodes, ...removedNodes].some((node) => node.nodeType === 1 && (node.matches(playerSelector + ",video") || node.querySelector(playerSelector + ",video")));
-      });
+      let filtered = null;
+      for (const mutation of mutations) {
+        if (!mutation.addedNodes.length && !mutation.removedNodes.length) continue;
+        if (mutation.target.nodeType === 1 && mutation.target.closest(ATTACH_IGNORED_SELECTOR)) continue;
+        if (!filtered) filtered = [];
+        filtered.push(mutation);
+      }
+      if (!filtered) return;
+      syncTwitchAudioCompatibility(window, getVideoElement(), filtered);
+      let relevant = false;
+      for (const { target, addedNodes, removedNodes } of filtered) {
+        if (target.nodeType === 1 && target.closest(ATTACH_PLAYER_SELECTOR)) {
+          relevant = true;
+          break;
+        }
+        if (nodeListContainsPlayerOrVideo(addedNodes) || nodeListContainsPlayerOrVideo(removedNodes)) {
+          relevant = true;
+          break;
+        }
+      }
       if (!relevant) return;
-      const videoAdded = mutationAddsVideo(mutations);
+      const videoAdded = mutationAddsVideo(filtered);
       if (videoAdded && isOverlayEnabled() && isNormalizationEnabled()) {
         resetVideoElement();
         const video = getVideoElement();
@@ -6554,8 +6609,9 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           resetVideoElement();
           attachSliderIfPossible();
           applyNativeVolumeVisibility();
+          activeOverlayLayoutHandler?.();
         });
-      }, true);
+      }, { capture: true, passive: true });
     }
     function setupNavigationHandler() {
       if (window.__tmTwitchVolumeNavPatched) return;

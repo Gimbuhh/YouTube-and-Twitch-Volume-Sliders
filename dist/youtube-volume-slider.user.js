@@ -113,7 +113,11 @@
       return root;
     }
     function hide() {
+      if (!showTimer && !observer && !tooltip && !target) {
+        return;
+      }
       window2.clearTimeout(showTimer);
+      showTimer = null;
       observer?.disconnect();
       observer = null;
       tooltip?.remove();
@@ -209,10 +213,20 @@
       if (event.pointerType === "touch") {
         return;
       }
-      const element = event.target.closest?.(selector);
+      const eventTarget = event.target;
+      if (!eventTarget || eventTarget.nodeType !== 1) {
+        return;
+      }
+      if (!target && platform === "youtube") {
+        const player = document2.getElementById("movie_player");
+        if (player && !player.contains(eventTarget)) {
+          return;
+        }
+      }
+      const element = eventTarget.closest?.(selector);
       if (element) {
         enter(element, platform === "youtube" ? 0 : 200);
-      } else if (target && !target.contains(event.target)) {
+      } else if (target && !target.contains(eventTarget)) {
         hide();
       }
     }, true);
@@ -242,11 +256,14 @@
       }
     }, true);
     window2.addEventListener("scroll", (event) => {
+      if (!target && !showTimer) {
+        return;
+      }
       if (event.target === document2 || event.target === window2 || event.target.contains?.(target)) {
         hide();
       }
-    }, true);
-    window2.addEventListener("resize", hide);
+    }, { capture: true, passive: true });
+    window2.addEventListener("resize", hide, { passive: true });
     document2.addEventListener("fullscreenchange", hide);
   }
 
@@ -1232,19 +1249,19 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
   } }) {
     installMediaOutputGuard(window2);
     const retiring = /* @__PURE__ */ new WeakMap();
-    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null;
+    let enabled = false, sourceChanging = false, session = null, status = "Off", lastUiAt = -Infinity, lastDiagnostic = null, lastUiState = null;
     const now = () => window2.performance.now();
     function report(next, immediate = false) {
       const changed = status !== next;
       status = next;
       schedule();
       if (!changed && !immediate && now() - lastUiAt < 500) return;
-      let diagnosticChanged = false;
+      const output = session ? session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)) : null;
       if (session) {
         const diagnostic = JSON.stringify({
           status,
           selected: session.preferred,
-          output: session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)),
+          output,
           backend: session.playback?.backend || "starting",
           context: session.playback?.context.state,
           metrics: session.metrics || null,
@@ -1252,14 +1269,16 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
         });
         if (diagnostic !== lastDiagnostic) {
           lastDiagnostic = diagnostic;
-          diagnosticChanged = true;
           window2.document.documentElement.dataset.tmAudioNormalization = diagnostic;
         }
       }
-      if (!changed && !immediate && !diagnosticChanged) {
+      const uiState = session ? `${status}|${session.preferred}|${output}|${session.sourceConflict ? 1 : 0}` : status;
+      const uiChanged = uiState !== lastUiState;
+      if (!changed && !immediate && !uiChanged) {
         lastUiAt = now();
         return;
       }
+      lastUiState = uiState;
       lastUiAt = now();
       onStatusChanged();
     }
@@ -4731,11 +4750,14 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     );
   }
   function mutationAddsVideo(mutations) {
-    return mutations.some(
-      (mutation) => Array.from(mutation.addedNodes).some(
-        (node) => node.nodeType === 1 && (node.tagName === "VIDEO" || Boolean(node.querySelector?.("video")))
-      )
-    );
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node.nodeType === 1 && (node.tagName === "VIDEO" || Boolean(node.querySelector?.("video")))) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
   function createOptionsButtonController({
     document: document2,
@@ -5801,14 +5823,23 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
           placeOverlay(overlay, player, controlsHost);
         }
       };
+      let resizeFrame = 0;
       const onWindowResize = () => {
-        if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
-        placeOverlay(overlay, player, controlsHost);
+        if (resizeFrame) return;
+        resizeFrame = window.requestAnimationFrame(() => {
+          resizeFrame = 0;
+          if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
+          placeOverlay(overlay, player, controlsHost);
+        });
       };
-      window.addEventListener("resize", onWindowResize);
+      window.addEventListener("resize", onWindowResize, { passive: true });
       activeOverlayLayoutHandler = onLayoutChange;
       ensurePlayerControlsObserver();
       const cleanup = () => {
+        if (resizeFrame) {
+          window.cancelAnimationFrame(resizeFrame);
+          resizeFrame = 0;
+        }
         if (requestedVolumeIntent?.overlay === overlay) requestedVolumeIntent = null;
         if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
         video.removeEventListener("volumechange", onVideoVolumeChange);

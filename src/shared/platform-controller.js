@@ -73,14 +73,14 @@ export function isEditableTarget(target) {
 }
 
 export function mutationAddsVideo(mutations) {
-  return mutations.some((mutation) =>
-    Array.from(mutation.addedNodes).some((node) =>
-      node.nodeType === 1 && (
-        node.tagName === 'VIDEO' ||
-        Boolean(node.querySelector?.('video'))
-      )
-    )
-  );
+  for (const mutation of mutations) {
+    for (const node of mutation.addedNodes) {
+      if (node.nodeType === 1 && (node.tagName === 'VIDEO' || Boolean(node.querySelector?.('video')))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function createOptionsButtonController({

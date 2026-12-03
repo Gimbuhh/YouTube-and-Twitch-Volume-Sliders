@@ -6,27 +6,31 @@ import { installMediaOutputGuard, reserveMediaOutput, fadeInMediaOutput } from '
 export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, onStatusChanged = () => {} }) {
   installMediaOutputGuard(window);
   const retiring = new WeakMap();
-  let enabled = false, sourceChanging = false, session = null, status = 'Off', lastUiAt = -Infinity, lastDiagnostic = null;
+  let enabled = false, sourceChanging = false, session = null, status = 'Off', lastUiAt = -Infinity, lastDiagnostic = null, lastUiState = null;
   const now = () => window.performance.now();
   function report(next, immediate = false) {
     const changed = status !== next; status = next;
     schedule();
     if (!changed && !immediate && now() - lastUiAt < 500) return;
-    let diagnosticChanged = false;
+    const output = session
+      ? (session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)))
+      : null;
     if (session) {
       const diagnostic = JSON.stringify({ status, selected: session.preferred,
-        output: session.preferred === 0 ? 0 : session.blocked ? session.preferred : Math.round(100 * (session.metrics?.gain || 0)), backend: session.playback?.backend || 'starting',
+        output, backend: session.playback?.backend || 'starting',
         context: session.playback?.context.state, metrics: session.metrics || null, error: session.error || null });
       if (diagnostic !== lastDiagnostic) {
         lastDiagnostic = diagnostic;
-        diagnosticChanged = true;
         window.document.documentElement.dataset.tmAudioNormalization = diagnostic;
       }
     }
-    if (!changed && !immediate && !diagnosticChanged) {
+    const uiState = session ? `${status}|${session.preferred}|${output}|${session.sourceConflict ? 1 : 0}` : status;
+    const uiChanged = uiState !== lastUiState;
+    if (!changed && !immediate && !uiChanged) {
       lastUiAt = now();
       return;
     }
+    lastUiState = uiState;
     lastUiAt = now(); onStatusChanged();
   }
   function schedule() {

@@ -758,14 +758,23 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
                 placeOverlay(overlay, player, controlsHost);
             }
         };
+        let resizeFrame = 0;
         const onWindowResize = () => {
-            if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
-            placeOverlay(overlay, player, controlsHost);
+            if (resizeFrame) return;
+            resizeFrame = window.requestAnimationFrame(() => {
+                resizeFrame = 0;
+                if (!overlay.isConnected || isOverlayInteractionFocused(overlay)) return;
+                placeOverlay(overlay, player, controlsHost);
+            });
         };
-        window.addEventListener('resize', onWindowResize);
+        window.addEventListener('resize', onWindowResize, { passive: true });
         activeOverlayLayoutHandler = onLayoutChange;
         ensurePlayerControlsObserver();
         const cleanup = () => {
+            if (resizeFrame) {
+                window.cancelAnimationFrame(resizeFrame);
+                resizeFrame = 0;
+            }
             if (requestedVolumeIntent?.overlay === overlay) requestedVolumeIntent = null;
             if (activeOverlayLayoutHandler === onLayoutChange) activeOverlayLayoutHandler = null;
             video.removeEventListener('volumechange', onVideoVolumeChange);
