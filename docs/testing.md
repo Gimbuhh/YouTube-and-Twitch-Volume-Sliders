@@ -10,7 +10,7 @@ Unit tests cover shared settings, storage failure and recovery, volume functions
 
 Tests do not contact either service. A frozen install may access a package registry; optional reference audio for the comparison is acquired separately.
 
-Release preflight tests exercise real temporary archives, checking both platform hashes, historical backfills, package-version mismatches, missing files, and directory substitutions. The runtime helper also verifies that restarted mutation observers cannot deliver callbacks after teardown.
+Release preflight tests exercise temporary `dist/` and `release-notes/` fixtures, checking tag parsing, SHA-256 digests, package/artifact version mismatches, missing files, and directory substitutions. The runtime helper also verifies that restarted mutation observers cannot deliver callbacks after teardown.
 
 Options lifecycle regressions verify that popup replacement does not accumulate page-level release listeners and that previews end on release, cancellation, tab switches, close, and replacement. Browser checks also exercise releasing an options drag outside the slider and closing the popup with Escape during a drag. On both sites, scrolling regressions require the menu to retain its normal height and stay directly above its controls through document and nested-container scrolling. The menu stays inside its player and can scroll partly off-screen with it. Browser checks also cover tabs, fullscreen, short viewport height limits, Escape focus restoration, and removal with its player.
 

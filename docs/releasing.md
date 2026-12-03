@@ -6,19 +6,13 @@
 3. Add a matching `CHANGELOG.md` entry for the same version and date. The changelog and release notes must cover the same release-version-to-release-version userscript changes using the established `Added`, `Changed`, and `Fixed`-style sections, but they should not be verbatim copies: keep the changelog concise and historical, and make release notes explanatory and benefit-focused. When platform labels are useful, group them in the order `Both`, `YouTube`, then `Twitch`. Do not include repository maintenance, README link updates, or test-only notes in user-facing release notes or the changelog.
 4. Update the README install links so both platform links point at the current `v<version>` GitHub Release assets.
 5. Install Google Chrome and FFmpeg, run `npm ci` and `npm run browsers:install`, then `npm run check`. Both Chrome and Firefox browser suites are required by the full check and the release command; missing prerequisites fail verification.
-6. Run `npm run release -- <version>` exactly once (for example, `npm run release -- 2.4.4`).
+6. Run `npm run release -- <version>` (for example, `npm run release -- 3.1`).
 7. Run `node scripts/verify-release.mjs <version>`.
-8. Commit the source, release notes, changelog, README, archive, and generated `dist` files; tag the commit (for example, `v2.4.4`).
-9. Push the tag and let the GitHub Release workflow publish dot-named userscript assets, such as `YouTube.Volume.Slider.<version>.user.js`, with digests verified against `archive/releases/<version>/SHA256.json`.
+8. Commit the source, release notes, changelog, README, and generated `dist` files; tag the commit (for example, `v3.1`).
+9. Push the tag and let the GitHub Release workflow publish dot-named userscript assets (`YouTube.Volume.Slider.<version>.user.js` and `Twitch.Volume.Slider.<version>.user.js`) directly from the verified `dist/` outputs, with SHA-256 digests verified before and after upload.
 
 The release workflow uses the same browser environments as pull-request verification: core checks and Chrome on Windows, and Firefox with virtual audio output on Linux. Publishing waits for both jobs and accepts only the verified artifacts.
 
-To backfill an existing historical tag, run the Release workflow manually from the current default branch and provide the immutable `v<version>` tag. The workflow validates the current tree's canonical notes, archived scripts, manifest, hashes, and target tag without checking out or executing code from the historical tag. Existing Releases are updated idempotently and assets are replaced only after digest verification.
+To republish an existing tag, run the Release workflow manually (`workflow_dispatch`) with that `v<version>` tag. The workflow checks out the immutable tag, reruns verification, and updates the GitHub Release idempotently after digest verification.
 
-README install links should remain pinned to the latest supported release assets; historical backfills do not change them.
-
-The release command updates `package.json` and both entry versions together, runs the full check, rejects an existing destination, and writes matching platform artifacts and patch notes to `archive/releases/<version>/`. It snapshots every file it owns and restores the pre-command bytes if packaging fails. Pre-existing worktree changes are preserved, while unexpected new paths abort the transaction. Archives and Git tags are immutable. When Git is unavailable, SHA-256 manifests provide the integrity fallback. Automatic update metadata points at the committed `dist/` files on `main`, and the release workflow verifies uploaded asset digests after publishing.
-
-## Historical releases
-
-Run `npm run history:generate` after adding or correcting a preserved file under `archive/legacy/`. This regenerates the evidence-based release notes, version history, and historical release manifest. Exact dates must come from trustworthy evidence; use an explicit unknown date rather than estimating one.
+The release command updates `package.json` and both entry versions together, rebuilds `dist/`, runs the full check suite (including Chrome and Firefox), verifies the release metadata and SHA-256 hashes, and restores pre-command bytes automatically if any step fails. Historical release artifacts are preserved on GitHub Releases and in Git tags rather than duplicated inside the repository working tree. Automatic update metadata points at the committed `dist/` files on `main`.

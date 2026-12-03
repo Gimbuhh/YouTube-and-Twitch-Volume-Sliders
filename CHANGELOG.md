@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to the maintained userscripts are documented here. Historical release notes from before the source project was established are preserved under `archive/legacy/`.
+All notable changes to the maintained userscripts are documented here. Historical release artifacts from `1.0` onward are published on GitHub Releases and preserved in Git tags.
 
 ## 3.1 - 2026-12-03
 

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing immutable tag to backfill
+        description: Existing release tag to republish (e.g. v3.1)
         required: true
         type: string
 
@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.event.repository.default_branch || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -63,22 +63,18 @@ jobs:
       - if: matrix.browser == 'chrome'
         run: npm run check:core
       - run: node scripts/browser-checks.mjs ${{ matrix.browser }}
-      - name: Verify tag and archive
+      - name: Verify tag and stage release assets
         if: matrix.browser == 'chrome'
         shell: bash
         run: |
           tag="${{ inputs.tag || github.ref_name }}"
-          mode="current"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            mode="historical"
-            git rev-parse --verify --quiet "refs/tags/$tag^{commit}"
-          fi
-          node scripts/release-preflight.mjs "$tag" "$mode" > release-preflight.json
+          git rev-parse --verify --quiet "refs/tags/$tag^{commit}"
+          node scripts/release-preflight.mjs "$tag" > release-preflight.json
           version="${tag#v}"
-          if [ "$mode" = current ]; then node scripts/verify-release.mjs "$version"; fi
+          node scripts/verify-release.mjs "$version"
           mkdir release-stage
-          cp "archive/releases/$version/YouTube Volume Slider $version/YouTube Volume Slider $version.user.js" "release-stage/YouTube.Volume.Slider.$version.user.js"
-          cp "archive/releases/$version/Twitch Volume Slider $version/Twitch Volume Slider $version.user.js" "release-stage/Twitch.Volume.Slider.$version.user.js"
+          cp "dist/youtube-volume-slider.user.js" "release-stage/YouTube.Volume.Slider.$version.user.js"
+          cp "dist/twitch-volume-slider.user.js" "release-stage/Twitch.Volume.Slider.$version.user.js"
           cp "release-notes/$version.md" release-stage/notes.md
           cp release-preflight.json release-stage/manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

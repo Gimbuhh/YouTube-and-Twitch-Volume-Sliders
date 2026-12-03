@@ -1,3 +1,0 @@
-## Changed
-
-- **Both:** Reduced repeated work when expanding or collapsing the volume slider and refreshing Volume Slider Options, while preserving the existing controls and settings.

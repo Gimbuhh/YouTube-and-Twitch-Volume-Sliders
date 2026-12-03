@@ -16,7 +16,7 @@ The platform files remain substantial because each contains its site-specific DO
 
 Twitch leaves compact players on home, directory, following, and search pages native. The preview-width rule does not apply to watch pages: channel, video, and clip players retain the selected slider mode at narrow widths and high page zoom.
 
-`scripts/build.mjs` bundles each entry with pinned esbuild settings into deterministic, unminified, single-file IIFEs under `dist/`. Distribution files and archives are generated artifacts.
+`scripts/build.mjs` bundles each entry with pinned esbuild settings into deterministic, unminified, single-file IIFEs under `dist/`. Distribution files are generated artifacts, and published release binaries live on GitHub Releases.
 
 The opt-in normalizer in `src/shared/normalization.js` owns selected-volume intent, source transitions and recovery. `normalization-playback.js` combines the LUFS programme policy from `normalization-gain.js` with the native gain envelope in `normalization-graph.js`. Audible samples travel through native delay/gain nodes, without page-thread PCM scheduling. `normalization-output.js` owns one context per document and one media-source attachment per element; disabling processing restores an ordinary route through the retained source.
 
