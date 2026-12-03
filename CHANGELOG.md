@@ -13,9 +13,13 @@
 
 - **Both:** Scroll-wheel and trackpad volume control works across the entire expanded volume pill rather than only the circular icon.
 - **Both:** The volume pill animation glides controls in smoothly on open and fades them out cleanly on close without clipping or layout jumps.
-- **Both:** **Volume Slider Options** and keyboard volume popups match each site's native font with a subtle frosted glass backdrop, toggle switches animate smoothly, and the **Auto-normalize volume** status card opens and closes in a single smooth motion at its full height without jumping as live details load or playback pauses. Animations follow the system reduced-motion setting.
-- **Both:** The normalization waveform tooltip shows live output and selected levels while active, and the Options Audio status dot uses distinct colors for active, waiting, warning, and unavailable states.
-- **Both:** Dragging **On-video size** previews the expanded volume pill live.
+- **Both:** **Volume Slider Options** has refreshed styling and smoother animations:
+  - The menu and keyboard volume popups match each site's native font with a subtle frosted glass backdrop.
+  - Toggle switches animate smoothly between on and off, and all new animations follow the system reduced-motion setting.
+  - The **Auto-normalize volume** status card opens and closes in a single smooth motion at its full height without jumping as live details load or playback pauses.
+  - The Options Audio status dot uses distinct colors for active, waiting, warning, and unavailable states.
+  - Dragging **On-video size** previews the expanded volume pill live.
+- **Both:** The normalization waveform tooltip shows live output and selected levels while active.
 - **Both:** Performance improvements lower CPU usage and improve responsiveness:
   - **Auto-normalize volume** processes audio more efficiently, pauses background work on idle paused tabs, skips redundant display updates when output is steady, and reuses its audio analyzer across video switches.
   - **Slider and page responsiveness** keep dragging, window resizing, tooltip hovering, and busy Twitch chat streams lighter and smoother.
