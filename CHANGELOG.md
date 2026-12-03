@@ -14,11 +14,12 @@ All notable changes to the maintained userscripts are documented here. Historica
 ### Changed
 
 - **Both:** Wheel volume scrolling applies across the entire expanded volume pill rather than only the circular icon.
-- **Both:** Refined the pill expand/collapse animation so inner controls glide in after the pill opens, fade out immediately on collapse without clipping or padding jumps, and disable motion under `prefers-reduced-motion`.
-- **Both:** **Volume Slider Options** and keyboard volume feedback now match each platform's native typography with a subtle frosted glass backdrop, and Options toggle switches transition smoothly between on and off states (respecting `prefers-reduced-motion`).
+- **Both:** The volume pill expand/collapse animation glides inner controls in after opening, fades them out ahead of the closing edge without clipping or padding jumps, and honors `prefers-reduced-motion`.
+- **Both:** **Volume Slider Options** and keyboard volume feedback match each platform's native typography with a subtle frosted glass backdrop, and Options toggle switches transition smoothly between on and off states (respecting `prefers-reduced-motion`).
+- **Both:** The **Auto-normalize volume** status card expands and collapses smoothly in a single motion at its full height instead of jumping in two steps as live audio details load or playback pauses (respecting `prefers-reduced-motion`).
 - **Both:** The normalization waveform tooltip displays live output and selected levels while active, and the Options Audio status dot distinguishes active, idle, warning, and error states.
 - **Both:** Dragging **On-video size** previews the expanded volume pill live.
-- **Both:** Reduced main-thread overhead across idle paused tabs, live playback, typing/pointer gestures, slider dragging, tooltip observation, and Twitch chat mutations.
+- **Both:** Background main-thread overhead is lower across idle paused tabs, live playback, typing and pointer gestures, slider dragging, tooltip observation, and Twitch chat mutations.
 - **YouTube:** The expanded pill applies a subtle frosted backdrop blur when YouTube's modern player layout is active.
 - **Twitch:** **Volume Slider Options** uses a 20 px icon matching native Twitch player controls and self-contained wrapper layout styling.
 
