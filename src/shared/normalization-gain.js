@@ -5,14 +5,13 @@ export const NORMALIZATION_PROFILE = Object.freeze({
   referenceDecayLuPerSecond: 3, programmeRecoveryMs: 1200, recoveryConfirmationMs: 3000
 });
 
-export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu, boostQuiet = true) {
+export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu) {
   const history = [];
   const ordered = [];
   const targetPower = 10 ** ((NORMALIZATION_PROFILE.targetLufs + .691) / 10);
   const energyCeiling = targetPower * 10 ** (energyHeadroomLu / 10);
   const maxBoostGain = 10 ** (6 / 20);
   let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0, historyDuration = 0;
-  let boost = boostQuiet !== false;
   function insertOrdered(entry) {
     let low = 0, high = ordered.length;
     while (low < high) {
@@ -24,15 +23,7 @@ export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZA
   }
   return {
     setSelected(value) { selected = Math.max(0, Math.min(1, value)); },
-    setBoost(value) {
-      boost = value !== false;
-      if (!boost && programmeGain > 1) programmeGain = 1;
-    },
-    getProgrammeGain() {
-      if (selected <= 0) return 0;
-      const limit = boost ? 1 / selected : Math.min(1, 1 / selected);
-      return Math.min(waiting ? startupGain : programmeGain, limit);
-    },
+    getProgrammeGain() { return selected <= 0 ? 0 : Math.min(waiting ? startupGain : programmeGain, 1 / selected); },
     frame(frame) {
       // Decoded AAC noise at -123 dBFS is not a meaningful first measurement.
       if (waiting && (frame.rawPower < 1e-9 || frame.power < 1e-9)) return;
@@ -64,7 +55,7 @@ export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZA
         : referenceHold * 10 ** (-.5 * frame.duration / 10);
       if (duration >= 1) referenceHold = Math.max(referenceHold, reference);
       reference = Math.max(reference, referenceHold);
-      let desired = Math.min(1 / selected, boost ? maxBoostGain : 1, Math.max(.1, Math.sqrt(targetPower / reference)));
+      let desired = Math.min(1 / selected, maxBoostGain, Math.max(.1, Math.sqrt(targetPower / reference)));
       if (!referenceHold) desired = Math.min(1, desired);
       if (desired < programmeGain) programmeGain = desired;
       else {

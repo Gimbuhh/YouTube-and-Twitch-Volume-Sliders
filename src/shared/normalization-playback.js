@@ -52,13 +52,13 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
 
 // Native nodes process the player's own audio. Captured AudioData and worklets
 // are interchangeable analysis inputs, never playback renderers.
-export function createAudiblePlayback({ window, video, selected, boostQuiet = true, onMetrics, onFailure }) {
+export function createAudiblePlayback({ window, video, selected, onMetrics, onFailure }) {
   const output = acquireMediaOutput(window, video, {
     onPause: () => owned.setState({ selected, muted: video.muted, paused: true })
   });
   const { context } = output;
   let gate, graph, disposal, analysis, silenced;
-  const programme = createProgrammeState(selected, undefined, boostQuiet);
+  const programme = createProgrammeState(selected);
   let stopped = false;
   let connected = false;
   let node = null;
@@ -120,11 +120,6 @@ export function createAudiblePlayback({ window, video, selected, boostQuiet = tr
         }
         if (!native) await workletAnalysis();
       })().catch(fail);
-    },
-    setBoost(value) {
-      if (stopped) return;
-      programme.setBoost(value);
-      updateGain();
     },
     setState(next) {
       if (stopped) return;

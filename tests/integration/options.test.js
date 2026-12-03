@@ -538,20 +538,3 @@ for (const config of platforms) test(`${config.name}: changing tabs ends a held 
   assert.equal(runtime.document.getElementById('tm-volume-slider-overlay').dataset.tmOptionsPreview,undefined);
   assert.equal(popup.querySelector('.tm-volume-options-body').scrollTop,0);
 });
-
-for (const config of platforms) test(`${config.name}: boost quiet audio option appears only while normalization is enabled and persists`, async (t) => {
-  const { runtime, popup } = await openOptions(config);
-  t.after(() => runtime.close());
-  const boostKey = config.file === 'youtube' ? 'tm-yt-volume-slider-normalization-boost' : 'tm-twitch-volume-slider-normalization-boost';
-  const norm = popup.querySelector('#tm-volume-options-normalization');
-  const boost = popup.querySelector('#tm-volume-options-normalization-boost');
-  assert.equal(boost.hidden, true);
-  assert.equal(boost.getAttribute('aria-checked'), 'true');
-  norm.click();
-  assert.equal(boost.hidden, false);
-  boost.click();
-  assert.equal(boost.getAttribute('aria-checked'), 'false');
-  assert.equal(runtime.window.localStorage.getItem(boostKey), 'false');
-  norm.click();
-  assert.equal(boost.hidden, true);
-});

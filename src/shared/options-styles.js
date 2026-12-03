@@ -31,7 +31,17 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 transform: translateX(-6px);
             }
             @media (prefers-reduced-motion: reduce) {
-                #{{optionsButtonId}} .tm-options-handle { transition: none; }
+                #{{optionsButtonId}} .tm-options-handle,
+                .tm-volume-options-checkbox,
+                .tm-volume-options-checkbox::after {
+                    transition: none;
+                }
+                .tm-volume-options-row:active .tm-volume-options-checkbox::after {
+                    width: 14px;
+                }
+                .tm-volume-options-row[aria-checked="true"]:active .tm-volume-options-checkbox::after {
+                    transform: translateX(14px);
+                }
             }
             #{{optionsPopupId}} {
                 background: rgba(20, 20, 22, 0.92);
@@ -312,27 +322,38 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 background: rgba(255, 255, 255, 0.22);
                 border: 0;
                 border-radius: 10px;
+                box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
                 display: block;
                 flex-shrink: 0;
                 height: 18px;
                 position: relative;
+                transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1);
                 width: 32px;
             }
             .tm-volume-options-checkbox::after {
                 background: #fff;
-                border-radius: 50%;
+                border-radius: 999px;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
                 content: '';
                 height: 14px;
                 left: 2px;
                 position: absolute;
                 top: 2px;
+                transform: translateX(0);
+                transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), width 140ms ease;
                 width: 14px;
+            }
+            .tm-volume-options-row:active .tm-volume-options-checkbox::after {
+                width: 17px;
             }
             .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox {
                 background: {{accentDark}};
             }
             .tm-volume-options-row[aria-checked="true"] .tm-volume-options-checkbox::after {
-                left: 16px;
+                transform: translateX(14px);
+            }
+            .tm-volume-options-row[aria-checked="true"]:active .tm-volume-options-checkbox::after {
+                transform: translateX(11px);
             }
             .tm-volume-options-section-label + * {
                 padding-top: 2px;

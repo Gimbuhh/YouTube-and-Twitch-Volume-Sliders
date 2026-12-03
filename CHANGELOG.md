@@ -6,7 +6,6 @@ All notable changes to the maintained userscripts are documented here. Historica
 
 ### Added
 
-- **Both:** **Boost quiet audio** under General → Audio controls whether **Auto-normalize volume** boosts quiet audio (default on) or limits loud audio only.
 - **Both:** Settings synchronize across open tabs on the same site via browser storage events.
 - **Both:** Holding `Shift` while scrolling or dragging the volume slider temporarily uses `1%` fine precision regardless of the selected adjustment step.
 - **YouTube:** Live stream watch URLs (`/live/...`) are supported alongside `/watch`.
@@ -16,7 +15,7 @@ All notable changes to the maintained userscripts are documented here. Historica
 
 - **Both:** Wheel volume scrolling applies across the entire expanded volume pill rather than only the circular icon.
 - **Both:** Refined the pill expand/collapse animation so inner controls glide in after the pill opens, fade out immediately on collapse without clipping or padding jumps, and disable motion under `prefers-reduced-motion`.
-- **Both:** **Volume Slider Options** and keyboard volume feedback now match each platform's native typography with a subtle frosted glass backdrop.
+- **Both:** **Volume Slider Options** and keyboard volume feedback now match each platform's native typography with a subtle frosted glass backdrop, and Options toggle switches transition smoothly between on and off states (respecting `prefers-reduced-motion`).
 - **Both:** The normalization waveform tooltip displays live output and selected levels while active, and the Options Audio status dot distinguishes active, idle, warning, and error states.
 - **Both:** Dragging **On-video size** previews the expanded volume pill live.
 - **Both:** Reduced main-thread overhead across idle paused tabs, live playback, typing/pointer gestures, slider dragging, tooltip observation, and Twitch chat mutations.

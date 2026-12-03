@@ -116,6 +116,9 @@ test('pill choreography fades controls immediately on collapse, honors reduced m
   assert.match(youtubeOptions, /font-family:\s*"YouTube Noto", Roboto/);
   assert.match(twitchOptions, /font-family:\s*var\(--font-base, Inter, Roobert/);
   assert.match(youtubeOptions, /backdrop-filter:\s*blur\(14px\)/);
+  assert.match(youtubeOptions, /\.tm-volume-options-checkbox\s*{[^}]*transition:\s*background-color 180ms/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-checkbox::after\s*{[^}]*transition:\s*transform 200ms/s);
+  assert.match(youtubeOptions, /\.tm-volume-options-row\[aria-checked="true"\] \.tm-volume-options-checkbox::after\s*{[^}]*transform:\s*translateX\(14px\)/s);
 
   youtube.dom.window.close();
   twitch.dom.window.close();

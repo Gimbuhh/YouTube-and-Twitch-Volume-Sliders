@@ -6,7 +6,7 @@ import { installMediaOutputGuard, reserveMediaOutput, fadeInMediaOutput } from '
 export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, onStatusChanged = () => {} }) {
   installMediaOutputGuard(window);
   const retiring = new WeakMap();
-  let enabled = false, boostQuiet = true, sourceChanging = false, session = null, status = 'Off', lastUiAt = -Infinity, lastDiagnostic = null;
+  let enabled = false, sourceChanging = false, session = null, status = 'Off', lastUiAt = -Infinity, lastDiagnostic = null;
   const now = () => window.performance.now();
   function report(next, immediate = false) {
     const changed = status !== next; status = next;
@@ -106,7 +106,7 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     try {
       const capture = owned.video.captureStream || owned.video.mozCaptureStream;
       if (!capture || owned.video.mediaKeys) throw new Error('Audio capture is unavailable');
-      owned.playback ||= createAudiblePlayback({ window, video: owned.video, selected: owned.preferred / 100, boostQuiet,
+      owned.playback ||= createAudiblePlayback({ window, video: owned.video, selected: owned.preferred / 100,
         onMetrics(metrics) {
           if (session !== owned || owned.generation !== generation || owned.blocked) return;
           owned.metrics = metrics; owned.lastFrame = now();
@@ -237,7 +237,6 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     bind,
     isBoundTo: video => session?.video === video,
     setEnabled(value) { enabled = !!value; if (!enabled) bind(null); else if (!session) report('Waiting for playback'); },
-    setBoostQuiet(value) { boostQuiet = value !== false; session?.playback?.setBoost?.(boostQuiet); if (session) report(status, true); },
     setSourceChanging(value) { const next = !!value; if (sourceChanging === next) return; sourceChanging = next; if (session) { if (next) { session.changingAt = now(); reset(session); } else tick(); } },
     getStatus: () => status,
     getDetails() {

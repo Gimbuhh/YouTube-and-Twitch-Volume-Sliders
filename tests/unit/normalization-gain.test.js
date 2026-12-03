@@ -152,17 +152,3 @@ test('brief loud events and silence do not pump the programme gain', () => {
   feed(20, target / 100);
   assert.ok(state.getProgrammeGain() <= 10 ** (6 / 20));
 });
-
-test('disabling quiet boost caps programme gain at unity while still reducing loud audio', () => {
-  const state = createProgrammeState(.3, undefined, false), target = 10 ** ((NORMALIZATION_PROFILE.targetLufs + .691) / 10);
-  const feed = (seconds, power) => { for (let i = 0; i < seconds * 20; i++) state.frame({ power, rawPower: power, duration: .05 }); };
-  feed(15, target / 16);
-  assert.ok(state.getProgrammeGain() <= 1, 'quiet audio is never boosted above selected volume when boost is disabled');
-  feed(2, target * 16);
-  assert.ok(state.getProgrammeGain() < .3, 'loud audio is still attenuated normally');
-  state.setBoost(true);
-  feed(25, target / 16);
-  assert.ok(state.getProgrammeGain() > 1.5, 're-enabling boost restores quiet-audio gain');
-  state.setBoost(false);
-  assert.ok(state.getProgrammeGain() <= 1, 'disabling boost immediately removes active quiet boost');
-});

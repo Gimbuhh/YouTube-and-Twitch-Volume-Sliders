@@ -69,7 +69,7 @@ Install version **3.1**: [YouTube userscript](https://github.com/Gimbuhh/YouTube
 
 - Compact control that expands to a full range slider
 - Optional native-control replacement and persistent volume settings
-- Opt-in loudness normalization for supported browsers and streams, with optional quiet-audio boost
+- Opt-in loudness normalization for supported browsers and streams
 - Configurable 1%, 2%, 5%, or 10% adjustment steps for dragging and scrolling across the volume pill (hold `Shift` for 1% fine control)
 - Adaptive slider marks with easy-to-press 10% targets at fine adjustment steps
 - Consistent 5% Arrow Up and Arrow Down volume changes
@@ -115,7 +115,7 @@ The Twitch script also runs a small keyboard relay in Twitch's official extensio
 
 Enable it in **Volume Slider Options → General → Audio → Auto-normalize volume**. It starts off and saves separately for YouTube and Twitch.
 
-- **Status:** A waveform icon shows it’s on and reports live output on hover. Under Audio, **Boost quiet audio** controls whether quiet sources are raised or only loud audio is attenuated, and **Selected** versus **Output** shows the adjusted level.
+- **Status:** A waveform icon shows it’s on and reports live output on hover. **Selected** versus **Output** shows the adjusted level.
 - **Limits:** It adds a small audio delay and won’t make every source equally loud. If unavailable, ordinary playback continues at your chosen volume.
 - **Privacy:** Audio stays on your device, with no microphone access, recording, or uploads.
 

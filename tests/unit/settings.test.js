@@ -109,7 +109,7 @@ test('volume clamping, custom steps, and adaptive tick intervals', () => {
   assert.equal(getVolumeTickInterval(10), 10);
 });
 
-test('legacy cleanup keys are removed on init and boost setting defaults to enabled', () => {
+test('legacy cleanup keys are removed on init and external storage sync updates normalization', () => {
   const values = new Map([['legacy-a', 'false'], ['legacy-b', 'native']]);
   const storage = {
     getItem: key => values.get(key) ?? null,
@@ -123,7 +123,7 @@ test('legacy cleanup keys are removed on init and boost setting defaults to enab
     storage,
     userSettings: {},
     overlayId: 'overlay',
-    keys: { normalization: 'norm', normalizationBoost: 'boost', step: 'step' },
+    keys: { normalization: 'norm', step: 'step' },
     legacyCleanupKeys: ['legacy-a', 'legacy-b'],
     defaults: {},
     onNormalizationChanged: () => normChanges++,
@@ -131,15 +131,11 @@ test('legacy cleanup keys are removed on init and boost setting defaults to enab
   });
   assert.equal(values.has('legacy-a'), false);
   assert.equal(values.has('legacy-b'), false);
-  assert.equal(settings.isNormalizationBoostEnabled(), true);
-  settings.setNormalizationBoostEnabled(false);
-  assert.equal(settings.isNormalizationBoostEnabled(), false);
-  assert.equal(values.get('boost'), 'false');
-  assert.equal(normChanges, 1);
+  assert.equal(settings.isNormalizationEnabled(), false);
 
-  values.set('boost', 'true');
-  settings.syncFromStorage('boost');
-  assert.equal(settings.isNormalizationBoostEnabled(), true);
-  assert.equal(normChanges, 2);
+  values.set('norm', 'true');
+  settings.syncFromStorage('norm');
+  assert.equal(settings.isNormalizationEnabled(), true);
+  assert.equal(normChanges, 1);
   assert.equal(externalChanges, 1);
 });
