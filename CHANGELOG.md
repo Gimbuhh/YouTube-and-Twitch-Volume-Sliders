@@ -237,15 +237,10 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 
 ## 2.6 - 2026-06-27
 
-Introduces scroll-wheel volume control on the circular button and redesigns the icon with the volume number inside the ring.
-
-### Highlights
+### Controls & Visuals
 
 - **Scroll-wheel volume control** — Scroll on the circular volume control to raise or lower volume in 5% steps.
 - **Number-in-circle design** — The circular mute button displays the current volume number (or `M` while muted) with native-size typography, cleaner ring edges, and balanced centering from `0` to `100`.
-
-### Visuals
-
 - **More compact expanded pill** — With the number now inside the circle, the expanded slider sits closer to the icon with a shorter, cleaner profile.
 
 ## 2.5.3 - 2026-06-26
@@ -291,7 +286,7 @@ Introduces scroll-wheel volume control on the circular button and redesigns the 
 
 ## 2.4.6 - 2026-06-24
 
-### Controls & Updates
+### Updates
 
 - **Automatic update metadata** — Userscript metadata includes update links pointing at the public `main` distribution files so userscript managers can check for new versions automatically.
 
