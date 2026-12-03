@@ -6,34 +6,32 @@ All notable changes to the maintained userscripts are documented here. Historica
 
 ### Added
 
-- **Both:** Settings synchronize across open tabs on the same site via browser storage events.
-- **Both:** Holding `Shift` while scrolling or dragging the volume slider temporarily uses `1%` fine precision regardless of the selected adjustment step.
-- **YouTube:** Live stream watch URLs (`/live/...`) are supported alongside `/watch`.
-- **Twitch:** The `M` mute key relays through focused official Twitch extension overlays alongside `Space` and volume arrows.
+- **Both:** Settings stay in sync across open tabs on the same site.
+- **Both:** Holding `Shift` while scrolling or dragging the slider temporarily uses `1%` fine control regardless of the configured adjustment step.
+- **YouTube:** Live stream pages (`/live/...`) are supported alongside `/watch`.
+- **Twitch:** The `M` mute shortcut works while an official Twitch extension overlay has focus, alongside `Space` and volume arrows.
 
 ### Changed
 
-- **Both:** Wheel volume scrolling applies across the entire expanded volume pill rather than only the circular icon.
-- **Both:** The volume pill expand/collapse animation glides inner controls in after opening, fades them out ahead of the closing edge without clipping or padding jumps, and honors `prefers-reduced-motion`.
-- **Both:** **Volume Slider Options** and keyboard volume feedback match each platform's native typography with a subtle frosted glass backdrop, and Options toggle switches transition smoothly between on and off states (respecting `prefers-reduced-motion`).
-- **Both:** The **Auto-normalize volume** status card expands and collapses smoothly in a single motion at its full height instead of jumping in two steps as live audio details load or playback pauses (respecting `prefers-reduced-motion`).
-- **Both:** The normalization waveform tooltip displays live output and selected levels while active, and the Options Audio status dot distinguishes active, idle, warning, and error states.
+- **Both:** Scroll-wheel and trackpad volume control works across the entire expanded volume pill rather than only the circular icon.
+- **Both:** The volume pill animation glides controls in smoothly on open and fades them out cleanly on close without clipping or layout jumps.
+- **Both:** **Volume Slider Options** and keyboard volume popups match each site's native font with a subtle frosted glass backdrop, toggle switches animate smoothly, and the **Auto-normalize volume** status card opens and closes in a single smooth motion at its full height without jumping as live details load or playback pauses. Animations follow the system reduced-motion setting.
+- **Both:** The normalization waveform tooltip shows live output and selected levels while active, and the Options Audio status dot uses distinct colors for active, waiting, warning, and unavailable states.
 - **Both:** Dragging **On-video size** previews the expanded volume pill live.
-- **Both:** Performance improvements reduce CPU and DOM work across playback, idle tabs, and UI interactions:
-  - Audio normalization moves sample validation out of the per-sample loop, maintains an incremental sorted loudness window instead of sorting every frame, caches its AudioWorklet module per `AudioContext`, pauses background checks on settled paused tabs, and skips UI refreshes when visible output levels have not changed.
-  - Slider dragging avoids synchronous `getComputedStyle` reads via CSS `var()` math, tick layout updates skip unchanged passes, tooltip scroll/resize listeners are passive, resize updates coalesce into `requestAnimationFrame`, and Twitch filters chat and custom-UI mutations in a single pass.
-- **YouTube:** The expanded pill applies a subtle frosted backdrop blur when YouTube's modern player layout is active.
-- **Twitch:** **Volume Slider Options** uses a 20 px icon matching native Twitch player controls and self-contained wrapper layout styling.
+- **Both:** Performance improvements lower CPU usage and improve responsiveness:
+  - **Auto-normalize volume** processes audio more efficiently, pauses background work on idle paused tabs, skips redundant display updates when output is steady, and reuses its audio analyzer across video switches.
+  - **Slider and page responsiveness** keep dragging, window resizing, tooltip hovering, and busy Twitch chat streams lighter and smoother.
+- **YouTube:** The expanded pill uses a subtle frosted backdrop blur on YouTube's modern player layout.
+- **Twitch:** The **Volume Slider Options** icon matches Twitch's native control sizing and alignment.
 
 ### Fixed
 
-- **Both:** Pressing `Escape` while the **Mode** dropdown is open dismisses only the dropdown instead of closing **Volume Slider Options**.
-- **Both:** Held `M` key repeats no longer rapidly toggle mute, and shortcut filters consistently skip `contenteditable`, `role="textbox"`, and IME composition targets.
-- **Both:** Volume and mute choices fall back to in-memory session storage when browser storage is blocked, and obsolete legacy preference keys are removed on startup.
-- **Both:** Track fill alignment stays accurate immediately during **Bar thickness** and compact-layout updates without forced style reads.
-- **Both:** Analysis AudioWorklet module registration is cached per `AudioContext` across video navigations and enable/disable cycles.
-- **YouTube:** `ArrowLeft` and `ArrowRight` on the focused volume slider step cleanly at 2%, 5%, and 10% adjustment-step settings.
-- **Twitch:** Pending debounced volume writes flush on player disposal so quick channel changes do not drop recent adjustments.
+- **Both:** Pressing `Escape` while the **Mode** dropdown is open closes only the dropdown instead of all of **Volume Slider Options**.
+- **Both:** Holding `M` toggles mute once instead of rapidly flickering, and keyboard shortcuts stay disabled while typing in rich text fields, chat, or non-Latin input methods.
+- **Both:** Volume and mute choices stay active for the current tab when browser storage is blocked, and unused older settings are removed automatically.
+- **Both:** The slider fill bar stays aligned immediately when changing **Bar thickness** or entering Twitch's compact layout.
+- **YouTube:** `ArrowLeft` and `ArrowRight` on the focused volume slider step cleanly at `2%`, `5%`, and `10%` adjustment steps.
+- **Twitch:** Switching channels immediately after changing the volume no longer drops the latest adjustment.
 
 ## 3.0.1 - 2026-10-30
 
