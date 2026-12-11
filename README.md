@@ -57,7 +57,7 @@ The control and settings screenshots come from the built userscripts in local pl
 
 Download: [GitHub Releases](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases)
 
-Install version **3.1**: [YouTube userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/download/v3.1/YouTube.Volume.Slider.3.1.user.js) or [Twitch userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/download/v3.1/Twitch.Volume.Slider.3.1.user.js). Approve the install prompt in your userscript manager, then reload the video page.
+Install the latest release: [YouTube userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/latest/download/youtube-volume-slider.user.js) or [Twitch userscript](https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/latest/download/twitch-volume-slider.user.js). Approve the install prompt in your userscript manager, then reload the video page.
 
 ### Tampermonkey Setup
 

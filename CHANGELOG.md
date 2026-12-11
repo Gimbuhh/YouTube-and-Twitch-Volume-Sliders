@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.1 - 2026-12-11
+
+### Fixes
+
+- **Automatic updates** — Updates now come from checked GitHub releases instead of the development branch.
+
 ## 3.1 - 2026-12-03
 
 A polish and performance update with cross-tab settings sync, `1%` fine control, YouTube `/live` support, refreshed styling, and lower CPU usage.

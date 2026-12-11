@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { distPath, parseMetadata, platforms } from './lib.mjs';
 
 const singular = ['name', 'namespace', 'version', 'description', 'author', 'icon', 'updateURL', 'downloadURL', 'run-at', 'grant'];
-const repoRawBase = 'https://raw.githubusercontent.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/main/dist';
+const releaseDownloadBase = 'https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/latest/download';
 const expectedNames = new Map([
   ['youtube', 'YouTube Volume Slider'],
   ['twitch', 'Twitch Volume Slider']
@@ -22,7 +22,7 @@ for (const platform of platforms) {
   if (fields.get('name')[0] !== expectedNames.get(platform)) throw new Error(`${platform}: invalid @name`);
   if (fields.get('run-at')[0] !== expectedRunAt.get(platform)) throw new Error(`${platform}: invalid @run-at`);
   if (fields.get('grant')[0] !== 'none') throw new Error(`${platform}: invalid @grant`);
-  const expectedUpdateUrl = `${repoRawBase}/${platform}-volume-slider.user.js`;
+  const expectedUpdateUrl = `${releaseDownloadBase}/${platform}-volume-slider.user.js`;
   if (fields.get('updateURL')[0] !== expectedUpdateUrl) throw new Error(`${platform}: invalid @updateURL`);
   if (fields.get('downloadURL')[0] !== expectedUpdateUrl) throw new Error(`${platform}: invalid @downloadURL`);
   if (fields.has('require')) throw new Error(`${platform}: @require is forbidden`);

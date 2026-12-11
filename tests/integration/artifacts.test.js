@@ -35,7 +35,7 @@ function addTwitchPlayer(runtime, { controls = true } = {}) {
 for (const platform of ['youtube','twitch']) test(`${platform} artifact metadata and security boundary`, async () => {
   const source=await readBuiltArtifact(platform);
   const packageData=JSON.parse(await readFile(new URL('../../package.json',import.meta.url),'utf8'));
-  const updateUrl = `https://raw.githubusercontent.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/main/dist/${platform}-volume-slider.user.js`;
+  const updateUrl = `https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders/releases/latest/download/${platform}-volume-slider.user.js`;
   assert.match(source,new RegExp(`// @version\\s+${packageData.version.replaceAll('.','\\.')}`)); assert.match(source,/\/\/ @grant\s+none/);
   assert.match(source,/\/\/ @run-at\s+document-start/);
   assert.match(source,new RegExp(`// @updateURL\\s+${updateUrl.replaceAll('.','\\.')}`));
