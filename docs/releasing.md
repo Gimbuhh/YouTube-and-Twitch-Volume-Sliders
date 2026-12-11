@@ -9,10 +9,16 @@
 6. Run `npm run release -- <version>` (for example, `npm run release -- 3.1`).
 7. Run `node scripts/verify-release.mjs <version>`.
 8. Commit the source, release notes, changelog, README, and generated `dist` files; tag the commit (for example, `v3.1`).
-9. Push the tag and let the GitHub Release workflow publish dot-named userscript assets (`YouTube.Volume.Slider.<version>.user.js` and `Twitch.Volume.Slider.<version>.user.js`) directly from the verified `dist/` outputs, with SHA-256 digests verified before and after upload.
+9. Push the tag and let the GitHub Release workflow publish dot-named userscript assets (`YouTube.Volume.Slider.<version>.user.js` and `Twitch.Volume.Slider.<version>.user.js`) directly from the verified `dist/` outputs, and stable-named copies (`youtube-volume-slider.user.js` and `twitch-volume-slider.user.js`). All four digests are verified before a new release is made public.
 
 The release workflow uses the same browser environments as pull-request verification: core checks and Chrome on Windows, and Firefox with virtual audio output on Linux. Publishing waits for both jobs and accepts only the verified artifacts.
 
-To republish an existing tag, run the Release workflow manually (`workflow_dispatch`) with that `v<version>` tag. The workflow checks out the immutable tag, reruns verification, and updates the GitHub Release idempotently after digest verification.
+To republish an existing tag, run the Release workflow manually (`workflow_dispatch`) with that `v<version>` tag. The workflow checks out the immutable tag, reruns verification, and adds missing assets without overwriting existing ones. Existing aliases with the right digest are left in place; a mismatch fails the run. A manual run does not promote an existing release to Latest.
 
 The release command updates `package.json`, `package-lock.json`, and both entry versions together, rebuilds `dist/`, runs the full check suite (including Chrome and Firefox), verifies the release metadata and SHA-256 hashes, and restores pre-command bytes automatically if any step fails. Historical release artifacts are preserved on GitHub Releases and in Git tags rather than duplicated inside the repository working tree. Automatic update metadata points at the committed `dist/` files on `main`.
+
+## Seed stable downloads before migrating userscript updates
+
+1. Merge the workflow change without changing the userscripts’ existing update URLs.
+2. Run the Release workflow manually on **main**, targeting the tag currently marked **Latest** (initially `v3.1`). This adds the stable names using the original tag’s verified artifacts without a version bump. If the current release is immutable and cannot accept assets, publish a newer release that still uses the existing URLs instead.
+3. Before merging the metadata migration, open both `/releases/latest/download/<platform>-volume-slider.user.js` links without signing in. Check that each returns the expected userscript, version, and SHA-256. Do not start the migration if either alias is missing.

@@ -66,8 +66,11 @@ jobs:
       - name: Verify tag and stage release assets
         if: matrix.browser == 'chrome'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="$RELEASE_TAG"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
           git rev-parse --verify --quiet "refs/tags/$tag^{commit}"
           node scripts/release-preflight.mjs "$tag" > release-preflight.json
           version="${tag#v}"
@@ -75,6 +78,8 @@ jobs:
           mkdir release-stage
           cp "dist/youtube-volume-slider.user.js" "release-stage/YouTube.Volume.Slider.$version.user.js"
           cp "dist/twitch-volume-slider.user.js" "release-stage/Twitch.Volume.Slider.$version.user.js"
+          cp "dist/youtube-volume-slider.user.js" "release-stage/youtube-volume-slider.user.js"
+          cp "dist/twitch-volume-slider.user.js" "release-stage/twitch-volume-slider.user.js"
           cp "release-notes/$version.md" release-stage/notes.md
           cp release-preflight.json release-stage/manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -98,22 +103,57 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
-          test "$(find release-stage -maxdepth 1 -type f | wc -l)" -eq 4
-          tag="${{ inputs.tag || github.ref_name }}"
+          test "$(find release-stage -maxdepth 1 -type f | wc -l)" -eq 6
+          tag="$RELEASE_TAG"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          test "$(jq -er '.tag' release-stage/manifest.json)" = "$tag"
           version="${tag#v}"
-          youtube="release-stage/YouTube.Volume.Slider.$version.user.js"
-          twitch="release-stage/Twitch.Volume.Slider.$version.user.js"
-          youtube_hash="$(jq -r '.expectedHashes.youtube | ascii_downcase' release-stage/manifest.json)"
-          twitch_hash="$(jq -r '.expectedHashes.twitch | ascii_downcase' release-stage/manifest.json)"
-          test "$(sha256sum "$youtube" | cut -d' ' -f1)" = "$youtube_hash"
-          test "$(sha256sum "$twitch" | cut -d' ' -f1)" = "$twitch_hash"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release edit "$tag" --title "Volume Sliders $version" --notes-file release-stage/notes.md
-          else
-            gh release create "$tag" --verify-tag --title "Volume Sliders $version" --notes-file release-stage/notes.md
+          names=(
+            "YouTube.Volume.Slider.$version.user.js"
+            "Twitch.Volume.Slider.$version.user.js"
+            "youtube-volume-slider.user.js"
+            "twitch-volume-slider.user.js"
+          )
+          youtube_hash="$(jq -er '.expectedHashes.youtube | ascii_downcase' release-stage/manifest.json)"
+          twitch_hash="$(jq -er '.expectedHashes.twitch | ascii_downcase' release-stage/manifest.json)"
+          [[ "$youtube_hash" =~ ^[0-9a-f]{64}$ && "$twitch_hash" =~ ^[0-9a-f]{64}$ ]]
+          hashes=("$youtube_hash" "$twitch_hash" "$youtube_hash" "$twitch_hash")
+          for i in "${!names[@]}"; do
+            test "$(sha256sum "release-stage/${names[$i]}" | cut -d' ' -f1)" = "${hashes[$i]}"
+          done
+
+          if ! release="$(gh release view "$tag" --json isDraft,assets)"; then
+            # Keep new releases out of /releases/latest until all four assets pass verification.
+            gh release create "$tag" --draft --verify-tag --title "Volume Sliders $version" --notes-file release-stage/notes.md
+            release="$(gh release view "$tag" --json isDraft,assets)"
           fi
-          gh release upload "$tag" "$youtube" "$twitch" --clobber
-          test "$(gh release view "$tag" --json assets --jq ".assets[] | select(.name == \"YouTube.Volume.Slider.$version.user.js\") | .digest")" = "sha256:$youtube_hash"
-          test "$(gh release view "$tag" --json assets --jq ".assets[] | select(.name == \"Twitch.Volume.Slider.$version.user.js\") | .digest")" = "sha256:$twitch_hash"
+          asset_digest() {
+            jq -r --arg name "$1" '.assets[] | select(.name == $name) | (.digest // "missing-digest")' <<<"$2"
+          }
+          missing=()
+          for i in "${!names[@]}"; do
+            digest="$(asset_digest "${names[$i]}" "$release")"
+            if [[ -z "$digest" ]]; then
+              missing+=("release-stage/${names[$i]}")
+            elif [[ "$digest" != "sha256:${hashes[$i]}" ]]; then
+              echo "Refusing to overwrite ${names[$i]}: published digest does not match" >&2
+              exit 1
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$tag" "${missing[@]}"
+          fi
+          release="$(gh release view "$tag" --json isDraft,assets)"
+          for i in "${!names[@]}"; do
+            test "$(asset_digest "${names[$i]}" "$release")" = "sha256:${hashes[$i]}"
+          done
+          edit=(--title "Volume Sliders $version" --notes-file release-stage/notes.md)
+          if [[ "$(jq -r '.isDraft' <<<"$release")" == true ]]; then
+            edit+=(--draft=false)
+            # A manual run for an older tag must never promote it to Latest.
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then edit+=(--latest=false); fi
+          fi
+          gh release edit "$tag" "${edit[@]}"
