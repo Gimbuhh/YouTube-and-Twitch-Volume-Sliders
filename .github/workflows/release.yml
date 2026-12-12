@@ -127,7 +127,7 @@ jobs:
 
           if ! release="$(gh release view "$tag" --json isDraft,assets)"; then
             # Keep new releases out of /releases/latest until all four assets pass verification.
-            gh release create "$tag" --draft --verify-tag --title "Volume Sliders $version" --notes-file release-stage/notes.md
+            gh release create "$tag" --draft --verify-tag --title "Volume Sliders v$version" --notes-file release-stage/notes.md
             release="$(gh release view "$tag" --json isDraft,assets)"
           fi
           asset_digest() {
@@ -150,7 +150,7 @@ jobs:
           for i in "${!names[@]}"; do
             test "$(asset_digest "${names[$i]}" "$release")" = "sha256:${hashes[$i]}"
           done
-          edit=(--title "Volume Sliders $version" --notes-file release-stage/notes.md)
+          edit=(--title "Volume Sliders v$version" --notes-file release-stage/notes.md)
           if [[ "$(jq -r '.isDraft' <<<"$release")" == true ]]; then
             edit+=(--draft=false)
             # A manual run for an older tag must never promote it to Latest.
