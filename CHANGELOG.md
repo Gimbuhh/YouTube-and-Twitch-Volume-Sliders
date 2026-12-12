@@ -1,12 +1,12 @@
 # Changelog
 
-## 3.1.1 - 2026-12-11
+## v3.1.1 - 2026-12-11
 
 ### Fixes
 
 - **Automatic updates** — Updates now come from checked GitHub releases instead of the development branch.
 
-## 3.1 - 2026-12-03
+## v3.1 - 2026-12-03
 
 A polish and performance update with cross-tab settings sync, `1%` fine control, YouTube `/live` support, refreshed styling, and lower CPU usage.
 
@@ -44,14 +44,14 @@ A polish and performance update with cross-tab settings sync, `1%` fine control,
 - **Keyboard slider stepping** *(YouTube)* — Pressing `ArrowLeft` or `ArrowRight` while the volume slider is focused moves cleanly by `2%`, `5%`, or `10%` instead of snapping back.
 - **Fast channel switches** *(Twitch)* — Switching channels right after adjusting volume no longer loses your latest adjustment.
 
-## 3.0.1 - 2026-10-30
+## v3.0.1 - 2026-10-30
 
 ### Fixes
 
 - **Smooth audio resume** — Resuming a paused video with **Auto-normalize volume** enabled no longer causes a brief robotic burst or short audio pop.
 - **Normalization badge visibility** — The normalization waveform stays visible through pause and resume, including brief waits for the audio stream, while still hiding on confirmed audio failures.
 
-## 3.0 - 2026-10-28
+## v3.0 - 2026-10-28
 
 A major release introducing opt-in **Auto-normalize volume**, tabbed **Volume Slider Options**, improved keyboard feedback, and broad YouTube and Twitch stability fixes.
 
@@ -89,7 +89,7 @@ A major release introducing opt-in **Auto-normalize volume**, tabbed **Volume Sl
 - **Browser and stream support** — Normalization depends on browser audio capture and stream access; a player click may be needed after reload, and protected or restricted streams may fall back to normal playback.
 - **Approximate loudness matching** — Normalization introduces a slight audio delay, cannot eliminate every brief peak, and very quiet sources may still sound quieter than loud ones.
 
-## 2.8.3 - 2026-09-11
+## v2.8.3 - 2026-09-11
 
 ### Fixes
 
@@ -97,19 +97,19 @@ A major release introducing opt-in **Auto-normalize volume**, tabbed **Volume Sl
 - **Browser zoom pass-through** — Zoom gestures such as `Ctrl`+wheel over the circular volume control pass through to browser zoom without changing volume.
 - **Blocked storage resilience** — **Volume Slider Options** and resets remain usable for the current page session even when browser storage is blocked, including after toggling the slider off and back on.
 
-## 2.8.2 - 2026-09-05
+## v2.8.2 - 2026-09-05
 
 ### Performance
 
 - **Lighter slider and menu updates** — Expanding or collapsing the volume slider and refreshing **Volume Slider Options** do less repeated layout and settings work while keeping existing behavior unchanged.
 
-## 2.8.1 - 2026-08-12
+## v2.8.1 - 2026-08-12
 
 ### Fixes
 
 - **Switching from YouTube's settings menu** — Opening **Volume Slider Options** while YouTube's native settings menu is open closes YouTube's menu and keeps the slider options panel open so switching works cleanly in both directions.
 
-## 2.8 - 2026-08-10
+## v2.8 - 2026-08-10
 
 Adds customizable drag-and-scroll adjustment steps, quick 10% click targets for fine modes, and consistent 5% keyboard stepping.
 
@@ -124,13 +124,13 @@ Adds customizable drag-and-scroll adjustment steps, quick 10% click targets for 
 - **Automatic preference migration** — Existing **Snap to 5%** preferences migrate automatically: enabled becomes `5%`, and free-drag becomes `1%`.
 - **Zoom-stable menu alignment** — Button text and behavior labels inside the options menu stay centered and aligned across browser zoom levels.
 
-## 2.7.2 - 2026-08-03
+## v2.7.2 - 2026-08-03
 
 ### Fixes
 
 - **Zoom-accurate volume arc** — The circular volume arc stays accurately aligned with its percentage at browser zoom levels above and below 100%.
 
-## 2.7.1 - 2026-07-16
+## v2.7.1 - 2026-07-16
 
 ### Controls & Behavior
 
@@ -144,7 +144,7 @@ Adds customizable drag-and-scroll adjustment steps, quick 10% click targets for 
 - **Blocked-ad volume reset protection** *(Twitch)* — In **Replace native** mode, unexpected player resets restore your saved volume instead of saving the reset, preventing streams from getting stuck at 15% after blocked ads.
 - **Startup mute preservation** *(Twitch)* — Startup volume correction keeps your saved mute state active.
 
-## 2.7 - 2026-07-11
+## v2.7 - 2026-07-11
 
 Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, and fixes a wide set of YouTube and Twitch edge cases.
 
@@ -171,7 +171,7 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Partial player API resilience** — Volume control keeps working when Twitch exposes only part of its player API or an optional mute call fails.
 - **Control bar alignment** *(Twitch)* — Enabling the custom slider no longer nudges the player control row upward.
 
-## 2.6.9 - 2026-07-02
+## v2.6.9 - 2026-07-02
 
 ### Fixes
 
@@ -179,41 +179,41 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Narrow Twitch preview bars** — Narrow preview and offline Twitch control bars use a medium compact layout that leaves room for surrounding buttons without shrinking the slider at normal zoom.
 - **Discovery preview switching** *(Twitch)* — Rebinds the slider when discovery previews switch videos so volume changes control the active preview instead of the first one.
 
-## 2.6.8 - 2026-07-01
+## v2.6.8 - 2026-07-01
 
 ### Fixes
 
 - **Enlarged on-video tick alignment** — The 5% slider tick marks stay crisp and aligned when the on-video slider is scaled up, without overflowing the pill or shifting after page load.
 - **Twitch offline preview players** — Mounts the custom slider and Options button cleanly in offline preview players using a shorter expanded bar without freezing the preview video.
 
-## 2.6.7 - 2026-06-29
+## v2.6.7 - 2026-06-29
 
 ### Fixes
 
 - **Instant Twitch mute and volume restore** — Applies saved mute and volume as soon as the Twitch video player appears (before native controls finish loading) so streams no longer play audible audio briefly before muting.
 - **Startup mute guard** — Re-applies your saved mute state if Twitch resets the video element during initialization, matching YouTube's early startup behavior.
 
-## 2.6.6 - 2026-06-29
+## v2.6.6 - 2026-06-29
 
 ### Fixes
 
 - **Consistent tick thickness across zoom** — The 5% slider tick marks use pixel-snapped alignment so browser zoom no longer makes individual ticks appear thicker than others.
 
-## 2.6.5 - 2026-06-29
+## v2.6.5 - 2026-06-29
 
 ### Fixes
 
 - **Separate YouTube mute persistence** — Saves YouTube mute state independently from volume so refreshing after muting keeps the player muted.
 - **Twitch keyboard shortcut focus** — Clicking Twitch's custom volume controls no longer traps keyboard focus, allowing shortcuts like `Space` and `F` to keep reaching the video.
 
-## 2.6.4 - 2026-06-28
+## v2.6.4 - 2026-06-28
 
 ### Visuals & Fixes
 
 - **Matched bar length in New icon style** — The New icon style matches the Classic style's volume bar length, using the saved label space to keep the pill more compact instead of stretching the bar.
 - **Crisper 5% tick marks** — The 5% tick marks render as a single clean layer so tick thickness stays more uniform across browser zoom levels; Classic style geometry is unchanged.
 
-## 2.6.3 - 2026-06-28
+## v2.6.3 - 2026-06-28
 
 ### Visuals & Fixes
 
@@ -222,7 +222,7 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Earlier Options button mount** — The Options button appears as soon as native player controls load instead of waiting for the full slider, reducing startup delay.
 - **Even 5% tick spacing** — Tick marks render as evenly spaced 1px marks from 5% through 95% without edge rendering artifacts.
 
-## 2.6.2 - 2026-06-28
+## v2.6.2 - 2026-06-28
 
 ### Fixes
 
@@ -230,7 +230,7 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **No low-volume ring flash** — Syncs the volume arc before inserting the slider so a brief red ring flash no longer appears at startup (also applied to Twitch).
 - **Responsive YouTube hover after menu close** — Closing **Slider Options** by clicking outside the player hides the controls cleanly without locking YouTube into a sticky hidden state.
 
-## 2.6.1 - 2026-06-28
+## v2.6.1 - 2026-06-28
 
 ### Options & Visuals
 
@@ -241,7 +241,7 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Immediate 5% step markers** — Tick marks stay visible as part of the slider bar throughout expansion instead of fading in after the pill finishes opening.
 - **Smoother collapse timing** — Slider visuals remain visible until the pill finishes shrinking instead of disappearing early.
 
-## 2.6 - 2026-06-27
+## v2.6 - 2026-06-27
 
 ### Controls & Visuals
 
@@ -249,7 +249,7 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Number-in-circle design** — The circular mute button displays the current volume number (or `M` while muted) with native-size typography, cleaner ring edges, and balanced centering from `0` to `100`.
 - **More compact expanded pill** — With the number now inside the circle, the expanded slider sits closer to the icon with a shorter, cleaner profile.
 
-## 2.5.3 - 2026-06-26
+## v2.5.3 - 2026-06-26
 
 ### Visuals & Controls
 
@@ -257,7 +257,7 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Cleaner hover behavior** — Removes redundant browser hover tooltips from the slider controls while keeping accessible screen-reader labels.
 - **Responsive native settings clicks** — Clicking native player settings while the volume options popup is open works immediately without requiring an extra click.
 
-## 2.5.2 - 2026-06-26
+## v2.5.2 - 2026-06-26
 
 ### Options & Visuals
 
@@ -265,17 +265,17 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Live Bar thickness preview** — Dragging **Bar thickness** temporarily expands the slider when **Always expanded** is off, then restores its collapsed state on release.
 - **Live on-video opacity previews** — Dragging **Idle** opacity previews the collapsed on-video slider, and dragging **Active** opacity previews the expanded slider.
 
-## 2.5.1 - 2026-06-26
+## v2.5.1 - 2026-06-26
 
 ### Options & Visuals
 
-- **Bar thickness setting** — A **Bar thickness** slider adjusts bar height from `25%` to `125%` (`100%` matches the 2.5 bar; default `50%`) with a slimmer default look that keeps the full click and drag area.
+- **Bar thickness setting** — A **Bar thickness** slider adjusts bar height from `25%` to `125%` (`100%` matches the v2.5 bar; default `50%`) with a slimmer default look that keeps the full click and drag area.
 
 ### Fixes
 
 - **Post-slider clicks on Twitch** — Clicking the video right after interacting with Twitch's on-video slider keeps native controls open long enough for the click to behave normally.
 
-## 2.5 - 2026-06-25
+## v2.5 - 2026-06-25
 
 ### Options & Visuals
 
@@ -283,14 +283,14 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 - **Scoped to Show on video** — The size control appears only when **Show on video** is active and returns the slider to normal size when placed in the controls bar.
 - **Stable expand/collapse width** — Keeps the expanded slider track and grabber at a fixed width during open/close animations so internals do not shift mid-transition.
 
-## 2.4.7 - 2026-06-25
+## v2.4.7 - 2026-06-25
 
 ### Visuals
 
 - **Rounded pill slider track** — Refines the expanded slider bar into a smooth rounded pill with thumb-aligned fill so low and high values read clearly near the track ends.
 - **Blink-free expansion** — Removes the delayed fade-in on the slider and percentage label so the control reveals cleanly as the pill opens.
 
-## 2.4.6 - 2026-06-24
+## v2.4.6 - 2026-06-24
 
 ### Updates
 
@@ -300,38 +300,38 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 
 - **Hover expansion on hidden Twitch controls** — Deliberately hovering Twitch's on-video slider expands it reliably even while Twitch keeps native player controls hidden, while preserving YouTube's stationary-pointer guard.
 
-## 2.4.5 - 2026-06-21
+## v2.4.5 - 2026-06-21
 
 ### Fixes
 
 - **Video play/pause collapses slider** — Clicking the video surface to play or pause collapses YouTube's temporarily held-open volume slider without blocking playback, matching native volume control behavior.
 
-## 2.4.4 - 2026-06-21
+## v2.4.4 - 2026-06-21
 
 ### Fixes
 
 - **Dismiss YouTube options without toggling playback** — Clicking the video surface while the custom YouTube options menu is open closes the menu without pausing or playing the video, matching YouTube's native settings menu.
 - **Collapse Twitch slider when controls hide** — Clears temporary post-interaction expansion on Twitch when player controls hide and **Always expanded** is off.
 
-## 2.4.3 - 2026-06-20
+## v2.4.3 - 2026-06-20
 
 ### Fixes
 
 - **Ignore unrelated page clicks** — Clicking elsewhere on the page (such as play or pause) is no longer treated as a volume-slider interaction, keeping the overlay collapsed and mute state untouched unless the drag started on the slider.
 
-## 2.4.2 - 2026-06-20
+## v2.4.2 - 2026-06-20
 
 ### Accessibility
 
 - **Options menu keyboard navigation** — Focuses the selected **Mode** option when opening settings, keeps Tab focus contained even when on-video opacity controls are hidden, and supports arrow, `Home`, and `End` navigation across radio options.
 
-## 2.4.1 - 2026-06-20
+## v2.4.1 - 2026-06-20
 
 ### Fixes
 
 - **Stationary pointer guard on load** — The YouTube volume slider no longer expands on its own when it first appears beneath a stationary mouse cursor during page load.
 
-## 2.4 - 2026-06-19
+## v2.4 - 2026-06-19
 
 ### Accessibility & Fixes
 
@@ -345,30 +345,30 @@ Adds Twitch keyboard volume shortcuts, shows your saved volume arc while muted, 
 
 ## Historical Releases
 
-Exact release dates were not retained for versions `1.0` through `2.3.2`. Repository evidence establishes only that these builds had been archived by 2026-03-29. Their release notes are linked below without invented dates:
+Exact release dates were not retained for versions `v1.0` through `v2.3.2`. Repository evidence establishes only that these builds had been archived by 2026-03-29. Their release notes are linked below without invented dates:
 
 | Version | Available scripts | Release notes |
 | --- | --- | --- |
-| 2.3.2 | YouTube, Twitch | [2.3.2](release-notes/2.3.2.md) |
-| 2.3.1 | YouTube, Twitch | [2.3.1](release-notes/2.3.1.md) |
-| 2.3 | YouTube, Twitch | [2.3](release-notes/2.3.md) |
-| 2.2.3 | YouTube, Twitch | [2.2.3](release-notes/2.2.3.md) |
-| 2.2.2 | YouTube, Twitch | [2.2.2](release-notes/2.2.2.md) |
-| 2.2.1 | YouTube, Twitch | [2.2.1](release-notes/2.2.1.md) |
-| 2.2 | YouTube, Twitch | [2.2](release-notes/2.2.md) |
-| 2.1 | YouTube, Twitch | [2.1](release-notes/2.1.md) |
-| 2.0 | YouTube, Twitch | [2.0](release-notes/2.0.md) |
-| 1.5.1 | YouTube, Twitch | [1.5.1](release-notes/1.5.1.md) |
-| 1.5 | YouTube, Twitch | [1.5](release-notes/1.5.md) |
-| 1.4.2 | Twitch | [1.4.2](release-notes/1.4.2.md) |
-| 1.4.1 | YouTube, Twitch | [1.4.1](release-notes/1.4.1.md) |
-| 1.4 | YouTube, Twitch | [1.4](release-notes/1.4.md) |
-| 1.3.2 | YouTube, Twitch | [1.3.2](release-notes/1.3.2.md) |
-| 1.3.1 | YouTube, Twitch | [1.3.1](release-notes/1.3.1.md) |
-| 1.3 | YouTube, Twitch | [1.3](release-notes/1.3.md) |
-| 1.2.2 | YouTube | [1.2.2](release-notes/1.2.2.md) |
-| 1.2.1 | YouTube, Twitch | [1.2.1](release-notes/1.2.1.md) |
-| 1.2 | YouTube, Twitch | [1.2](release-notes/1.2.md) |
-| 1.1.5 | YouTube | [1.1.5](release-notes/1.1.5.md) |
-| 1.1 | YouTube, Twitch | [1.1](release-notes/1.1.md) |
-| 1.0 | YouTube, Twitch | [1.0](release-notes/1.0.md) |
+| v2.3.2 | YouTube, Twitch | [v2.3.2](release-notes/2.3.2.md) |
+| v2.3.1 | YouTube, Twitch | [v2.3.1](release-notes/2.3.1.md) |
+| v2.3 | YouTube, Twitch | [v2.3](release-notes/2.3.md) |
+| v2.2.3 | YouTube, Twitch | [v2.2.3](release-notes/2.2.3.md) |
+| v2.2.2 | YouTube, Twitch | [v2.2.2](release-notes/2.2.2.md) |
+| v2.2.1 | YouTube, Twitch | [v2.2.1](release-notes/2.2.1.md) |
+| v2.2 | YouTube, Twitch | [v2.2](release-notes/2.2.md) |
+| v2.1 | YouTube, Twitch | [v2.1](release-notes/2.1.md) |
+| v2.0 | YouTube, Twitch | [v2.0](release-notes/2.0.md) |
+| v1.5.1 | YouTube, Twitch | [v1.5.1](release-notes/1.5.1.md) |
+| v1.5 | YouTube, Twitch | [v1.5](release-notes/1.5.md) |
+| v1.4.2 | Twitch | [v1.4.2](release-notes/1.4.2.md) |
+| v1.4.1 | YouTube, Twitch | [v1.4.1](release-notes/1.4.1.md) |
+| v1.4 | YouTube, Twitch | [v1.4](release-notes/1.4.md) |
+| v1.3.2 | YouTube, Twitch | [v1.3.2](release-notes/1.3.2.md) |
+| v1.3.1 | YouTube, Twitch | [v1.3.1](release-notes/1.3.1.md) |
+| v1.3 | YouTube, Twitch | [v1.3](release-notes/1.3.md) |
+| v1.2.2 | YouTube | [v1.2.2](release-notes/1.2.2.md) |
+| v1.2.1 | YouTube, Twitch | [v1.2.1](release-notes/1.2.1.md) |
+| v1.2 | YouTube, Twitch | [v1.2](release-notes/1.2.md) |
+| v1.1.5 | YouTube | [v1.1.5](release-notes/1.1.5.md) |
+| v1.1 | YouTube, Twitch | [v1.1](release-notes/1.1.md) |
+| v1.0 | YouTube, Twitch | [v1.0](release-notes/1.0.md) |

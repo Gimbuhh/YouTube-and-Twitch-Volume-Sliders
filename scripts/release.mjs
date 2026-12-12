@@ -60,6 +60,10 @@ export async function restoreReleaseState(snapshots) {
   }
 }
 
+export function isReleaseTitleHeading(line, version) {
+  return line === `# Volume Sliders v${version}` || line === `# Volume Sliders ${version}`;
+}
+
 function updateEntryMetadata(source, version) {
   return source
     .replace(/^(\/\/ @name\s+.*?)(?:\s+\d+(?:\.\d+)*)?$/m, (_, name) => name.replace(/\s+\d+(?:\.\d+)*$/, ''))
@@ -72,7 +76,7 @@ async function preflight(version) {
     throw new Error(`Missing release notes: release-notes/${version}.md`);
   });
   const firstNotesLine = notes.split(/\r?\n/u).find(line => line.trim().length > 0)?.trim();
-  if (firstNotesLine === `# Volume Sliders ${version}`) {
+  if (isReleaseTitleHeading(firstNotesLine, version)) {
     throw new Error(`release-notes/${version}.md should not start with the GitHub Release title; start with the first content section instead`);
   }
   const packageFile = resolve(root, 'package.json');
