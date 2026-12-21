@@ -7,6 +7,10 @@ import { mockAudioCapture } from '../helpers/audio.js';
 
 const updateDocs = process.argv.includes('--update-docs');
 const screenshotDirectory = updateDocs ? fileURLToPath(new URL('../../docs/images/', import.meta.url)) : process.env.VOLUME_SLIDER_SCREENSHOTS;
+// A shared, high-DPI canvas keeps the overlay at its real CSS size and
+// prevents the README and gallery from scaling platform-specific crops differently.
+const docsSliderFrame = { width: 432, height: 60, scale: 4 };
+const docsSliderGeometry = new Map();
 const docScreenshots = { expanded: 'volume-slider-expanded', classic: 'volume-slider-classic', settings: 'settings-menu', audio: 'normalization-settings', appearance: 'appearance-settings' };
 
 const browser = await launchChrome();
@@ -21,7 +25,9 @@ try {
       ? '<div id="movie_player" tabindex="0"><video></video><div class="ytp-left-controls"><div class="ytp-volume-area"><button class="ytp-mute-button"><svg><path d="M8 15h4l5-5v16l-5-5H8z"/></svg></button></div></div><div class="ytp-right-controls"><button class="ytp-settings-button">Settings</button></div><div data-layer="4" style="display:none" class="ytp-bezel-text-hide"><div class="ytp-bezel-text-wrapper"><div class="ytp-bezel-text"></div></div><div class="ytp-bezel" role="status" aria-label="Play"><div class="ytp-bezel-icon"></div></div></div></div>'
       : '<div class="video-player" tabindex="0" data-a-target="player-overlay-click-handler"><video></video><div data-a-target="player-controls"><div class="player-controls__left-control-group"><div data-a-target="player-volume-slider"></div></div><div class="player-controls__right-control-group"><button data-a-target="player-settings-button">Settings</button></div></div></div>';
     await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><style>
-      body{margin:24px;background:#111;color:white;font-family:Arial}#movie_player,.video-player{position:relative;width:900px;height:330px;overflow:hidden;background:#222;outline:none}
+      body{margin:24px;background:${updateDocs ? '#222' : '#111'};color:white;font-family:Arial}
+      ${updateDocs ? '#movie_player,.video-player{margin-left:64px}' : ''}
+      #movie_player,.video-player{position:relative;width:900px;height:330px;overflow:hidden;background:#222;outline:none}
       video{display:block;width:900px;height:290px}.ytp-left-controls,.ytp-right-controls{position:absolute;bottom:0;height:40px;display:flex;align-items:center}.ytp-left-controls{left:0}.ytp-right-controls{right:0}
       [data-a-target="player-controls"]{height:40px;display:flex;align-items:center;justify-content:space-between}.player-controls__left-control-group,.player-controls__right-control-group{display:flex;align-items:center}
       .ytp-volume-area,[data-a-target="player-volume-slider"]{width:60px;height:32px}
@@ -150,7 +156,49 @@ try {
         await mkdir(screenshotDirectory, { recursive: true });
         const path = join(screenshotDirectory, updateDocs ? `demo-${platform}-${docScreenshots[name]}.png` : `${platform}-normalization-icon-${name}.png`);
         if (target) { await target.screenshot({ path }); return; }
+        if (updateDocs) {
+          // Other fixture checks override the viewport through CDP. Restore the
+          // canonical CSS width before capturing either documentation variant.
+          await page.setViewportSize({ width: 1280, height: page.viewportSize().height });
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        }
         const bounds = await overlay.boundingBox(), boxes = await geometry();
+        if (updateDocs) {
+          const { width, height, scale } = docsSliderFrame;
+          const clip = {
+            x: Math.round(boxes.panel.x + (boxes.panel.width - width) / 2),
+            y: Math.round(boxes.panel.y + (boxes.panel.height - height) / 2),
+            width, height, scale
+          };
+          const shown = [
+            bounds, boxes.icon, boxes.panel, boxes.mute, boxes.slider
+          ];
+          assert.ok(shown.every(box =>
+            box.x >= clip.x + 4 && box.y >= clip.y + 4 &&
+            box.x + box.width <= clip.x + width - 4 &&
+            box.y + box.height <= clip.y + height - 4
+          ), `${platform} ${name}: frame leaves at least 4 CSS px around every control: ${JSON.stringify({clip, shown})}`);
+          const layout = [boxes.panel, boxes.mute, boxes.slider].flatMap(box => [
+            box.x - clip.x, box.y - clip.y, box.width, box.height
+          ]);
+          if (docsSliderGeometry.has(name)) {
+            assert.ok(layout.every((value, i) => Math.abs(value - docsSliderGeometry.get(name)[i]) <= 1),
+              `${platform} ${name}: control placement and scale match the other platform`);
+          } else {
+            docsSliderGeometry.set(name, layout);
+          }
+          const capture = await context.newCDPSession(page);
+          try {
+            const { data } = await capture.send('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true });
+            const png = Buffer.from(data, 'base64');
+            assert.equal(png.readUInt32BE(16), width * scale);
+            assert.equal(png.readUInt32BE(20), height * scale);
+            await writeFile(path, png);
+          } finally {
+            await capture.detach();
+          }
+          return;
+        }
         const left = Math.floor(Math.min(bounds.x, boxes.icon.x) - 4), top = Math.floor(Math.min(bounds.y, boxes.mute.y, boxes.icon.y) - 4);
         const clip = { x: left, y: top, width: Math.ceil(Math.max(bounds.x + bounds.width, boxes.icon.right) + 4 - left), height: Math.ceil(Math.max(bounds.y + bounds.height, boxes.icon.bottom) + 4 - top) };
         if (session) {
