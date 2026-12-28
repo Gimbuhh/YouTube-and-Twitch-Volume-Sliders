@@ -33,6 +33,18 @@ try{
  }
  for(const rate of [44100,48000,96000]){
   const row=await page.evaluate(async rate=>{
+   // Some browsers scale offline samples on readback. Measure that scale
+   // independently so even a constant gain error in the graph still fails.
+   const control=new OfflineAudioContext(1,Math.round(rate*.1),rate);
+   const bypass=control.createConstantSource();
+   bypass.offset.value=.01;
+   bypass.connect(control.destination);
+   bypass.start();
+   const samples=(await control.startRendering()).getChannelData(0);
+   const scale=samples[0]/Math.fround(.01);
+   if(!Number.isFinite(scale)||scale<=0||!samples.every(sample=>sample===samples[0])){
+    throw new Error('Invalid or unstable offline gain reference');
+   }
    const context=new OfflineAudioContext(2,Math.round(rate*.1),rate),source=context.createConstantSource(),graph=window.createNativeGraph(context,{selected:.2});
    source.offset.value=.01;source.connect(graph.input);graph.output.connect(context.destination);graph.setGain(1,0);source.start();
    const programme=[{time:0,target:1}],selected=[],targets=[.5,1,.3,.8,.1,.7],levels=[.3,.8,.2,.4,.6,.1];
@@ -50,9 +62,9 @@ try{
    let maxError=0;
    for(let i=delay;i<output.length;i++){
     const expected=.01*reference(programme,(i-delay)/rate,0,.003)*reference(selected,i/rate,.2,.005);
-    maxError=Math.max(maxError,Math.abs(output[i]-expected));
+    maxError=Math.max(maxError,Math.abs(output[i]/scale-expected));
    }
-   graph.dispose();return{rate,kind:'retarget',changes:times.length,maxError};
+   graph.dispose();return{rate,kind:'retarget',changes:times.length,scale,maxError};
   },rate);
   results.push(row);console.log(JSON.stringify(row));assert.ok(row.maxError<2e-7,'rapid gain changes departed from the continuous exponential');
  }
