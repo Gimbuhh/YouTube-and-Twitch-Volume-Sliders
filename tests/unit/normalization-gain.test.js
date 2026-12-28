@@ -152,3 +152,68 @@ test('brief loud events and silence do not pump the programme gain', () => {
   feed(20, target / 100);
   assert.ok(state.getProgrammeGain() <= 10 ** (6 / 20));
 });
+
+for (const rate of [44100, 48000, 96000]) {
+  test(`a brief burst after silence leaves no lasting volume dip at ${rate} Hz`, () => {
+    const audio = tone(rate, 17, .05);
+    audio.fill(0, rate * 20, rate * 28);
+    audio.set(tone(rate, .05, .75), rate * 28);
+    const { output, stats } = renderRefined(audio, programmeCommands(audio, rate).commands, { rate });
+    const baseline = meanPower(output, rate, 9.5, .2);
+    assert.ok(meanPower(output, rate, 15.05, .2) > baseline - 3);
+    assert.ok(Math.abs(meanPower(output, rate, 16, .2) - baseline) < .5);
+    assert.equal(stats.emergencyCuts, 0);
+    assert.ok(stats.maxSamplePeak <= .3 * 10 ** (NORMALIZATION_PROFILE.peakDb / 20) + 1e-7);
+  });
+}
+
+test('repeated isolated bursts cut immediately and release only during active frames', () => {
+  const state = createProgrammeState(.3);
+  const feed = (frames, power) => {
+    for (let i = 0; i < frames; i++) state.frame({ power, rawPower: power, duration: .05 });
+    return state.getProgrammeGain();
+  };
+  const baseline = feed(200, .005);
+  for (let i = 0; i < 3; i++) {
+    feed(80, 0);
+    const cut = feed(1, .5);
+    assert.ok(cut < .2);
+    assert.equal(feed(80, 1e-6), cut);
+    const first = feed(1, .005);
+    assert.ok(20 * Math.log10(first / cut) <= 1.201);
+    assert.ok(feed(30, .005) > baseline * .95);
+  }
+});
+
+test('sustained cuts recover sooner while silence and brief quiet gaps preserve protection', () => {
+  const state = createProgrammeState(.3);
+  const feed = (frames, power) => {
+    for (let i = 0; i < frames; i++) state.frame({ power, rawPower: power, duration: .05 });
+    return 20 * Math.log10(state.getProgrammeGain());
+  };
+  feed(200, .005);
+  feed(80, 0);
+  assert.ok(feed(40, .5) < -14);
+  const held = feed(50, .005);
+  assert.ok(held < -12);
+  assert.equal(feed(80, 0), held);
+  assert.ok(feed(50, .005) > -7);
+  assert.ok(feed(60, .005) > -1);
+});
+
+test('the temporary limit releases smoothly across the end of the sparse history window', () => {
+  const state = createProgrammeState(.3);
+  const frame = power => {
+    state.frame({ power, rawPower: power, duration: .05 });
+    return state.getProgrammeGain();
+  };
+  for (let i = 0; i < 200; i++) frame(.005);
+  for (let i = 0; i < 80; i++) frame(0);
+  let previous = frame(1);
+  for (let i = 0; i < 40; i++) {
+    const next = frame(.01);
+    assert.ok(20 * Math.log10(next / previous) <= 1.201);
+    previous = next;
+  }
+  assert.ok(previous > 1);
+});

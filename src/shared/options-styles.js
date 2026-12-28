@@ -33,7 +33,6 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
             @media (prefers-reduced-motion: reduce) {
                 #{{optionsButtonId}} .tm-options-handle,
                 #{{optionsPopupId}} .tm-volume-options-normalization-collapse,
-                #{{optionsPopupId}} #tm-volume-options-normalization-details,
                 .tm-volume-options-checkbox,
                 .tm-volume-options-checkbox::after {
                     animation: none;
@@ -61,7 +60,7 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 line-height: 1;
                 max-height: 70vh;
                 max-width: calc(100vw - 16px);
-                min-width: 288px;
+                min-width: 0;
                 outline: none;
                 overflow: hidden;
                 position: absolute;
@@ -102,7 +101,17 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 padding: 8px 16px 10px;
                 line-height: 20px;
             }
+            #{{optionsPopupId}}.tm-compact .tm-volume-options-header {
+                display: none;
+            }
+            #{{optionsPopupId}}.tm-compact .tm-volume-options-body {
+                padding-top: 0;
+            }
+            #{{optionsPopupId}}.tm-compact .tm-volume-options-mode {
+                padding-block: 4px;
+            }
             #{{optionsPopupId}} select {
+                min-width: 0;
                 -webkit-appearance: none;
                 appearance: none;
                 background-color: rgba(255, 255, 255, 0.08);
@@ -158,29 +167,19 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 outline: 2px solid {{accentDark}};
                 outline-offset: -2px;
             }
-            @keyframes tm-volume-options-fade-in {
-                from {
-                    opacity: 0;
-                }
-                to {
-                    opacity: 1;
-                }
-            }
             #{{optionsPopupId}} .tm-volume-options-normalization-collapse {
                 display: grid;
                 grid-template-rows: 0fr;
                 margin-top: 0;
-                opacity: 0;
                 pointer-events: none;
-                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, visibility 0s linear 200ms;
+                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 200ms;
                 visibility: hidden;
             }
             #{{optionsPopupId}} .tm-volume-options-normalization-collapse[data-open="true"] {
                 grid-template-rows: 1fr;
                 margin-top: 6px;
-                opacity: 1;
                 pointer-events: auto;
-                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease 30ms, visibility 0s linear 0s;
+                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
                 visibility: visible;
             }
             #{{optionsPopupId}} .tm-volume-options-normalization-collapse-inner {
@@ -220,7 +219,6 @@ const OPTIONS_STYLE_TEMPLATE = String.raw`
                 background: #e85d5d;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
-                animation: tm-volume-options-fade-in 160ms ease;
                 white-space: pre-line;
             }
             #{{optionsPopupId}} .tm-volume-options-step-setting {

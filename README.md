@@ -81,7 +81,7 @@ Install the latest release: [YouTube userscript](https://github.com/Gimbuhh/YouT
 
 ## Settings
 
-Open **Volume Slider Options** beside the player’s native settings button. **Mode** stays above the tabs: choose On, Off, or Replace native. Replace native always uses the site's original volume position. Its arrow points up while choices are open and down when closed. **General** contains audio normalization, adjustment step, and behavior. **Appearance** contains icon style and bar thickness, plus size and opacity when **General → Show on video** is enabled.
+Open **Volume Slider Options** beside the player’s native settings button. Choose On, Off, or Replace native under **Mode**. In short players, **Mode** scrolls with the settings below the tabs. Replace native always uses the site's original volume position. Its arrow points up while choices are open and down when closed. **General** contains audio normalization, adjustment step, and behavior. **Appearance** contains icon style and bar thickness, plus size and opacity when **General → Show on video** is enabled.
 
 Options opens with the menu focused. Press Tab to enter the first setting, or Shift+Tab to enter the last. With a tab focused, Left/Right Arrow switches tabs; Home/End selects the first/last tab. Tab moves through the visible controls, and Escape closes Options.
 
@@ -111,7 +111,7 @@ The Twitch script also runs a small keyboard relay in Twitch's official extensio
 
 ## Loudness normalization
 
-**Auto-normalize volume** keeps videos and streams closer in loudness and reduces loud spikes. Your slider stays at the volume you choose.
+**Auto-normalize volume** keeps videos and streams closer in loudness and reduces loud spikes. Quiet audio recovers sooner after a loud passage or a brief spike following silence. Your slider stays at the volume you choose.
 
 Enable it in **Volume Slider Options → General → Audio → Auto-normalize volume**. It starts off and saves separately for YouTube and Twitch.
 

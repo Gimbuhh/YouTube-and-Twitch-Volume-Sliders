@@ -78,6 +78,37 @@ try {
       await page.keyboard.press('Escape'); await outside.hover(); await page.waitForTimeout(1350);
       assert.equal(await expanded(), true, 'Always expanded overrides idle collapse');
       assert.equal(await overlay.evaluate(element => getComputedStyle(element).transitionDuration.split(',')[0].trim()), '0.22s');
+      const trigger = page.locator('#tm-volume-options-button');
+      const popup = page.locator('#tm-volume-options-popup');
+      assert.equal(await trigger.getAttribute('aria-haspopup'), 'dialog');
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      await popup.waitFor({ state: 'visible' });
+      await outside.focus();
+      await page.keyboard.press('Escape');
+      assert.equal(await outside.evaluate(node => node === document.activeElement), true);
+      assert.equal(await popup.isVisible(), true);
+      const mode = popup.locator('select');
+      await mode.focus();
+      // Only the player changes size. No window resize event is dispatched.
+      for (const [width, height] of [[360, 203], [320, 180], [900, 340]]) {
+        await page.locator('#movie_player,.video-player').evaluate((player, [w, h]) => {
+          Object.assign(player.style, { width: w + 'px', height: h + 'px', overflow: 'hidden' });
+          player.querySelector('video').style.height = h - 40 + 'px';
+        }, [width, height]);
+        await page.waitForFunction(compact => {
+          const menu = document.getElementById('tm-volume-options-popup');
+          const player = menu.parentElement.getBoundingClientRect();
+          const rect = menu.getBoundingClientRect();
+          const body = menu.querySelector('.tm-volume-options-body');
+          return body.contains(menu.querySelector('select')) === compact && body.clientHeight >= 72
+            && rect.left >= player.left + 7 && rect.right <= player.right - 7
+            && Math.abs(rect.top - player.top - 8) < 1;
+        }, height < 240, { timeout: 3000 });
+        assert.equal(await mode.evaluate(node => node === document.activeElement), true);
+      }
+      await page.keyboard.press('Escape');
+      assert.equal(await trigger.evaluate(node => node === document.activeElement), true);
       assert.deepEqual(errors, []);
       console.log(`${platform}: expired hover/focus holds, remaining grace, repeated wheel input, outside drag/release, keyboard focus and Always expanded passed`);
     } finally { await page.close(); }

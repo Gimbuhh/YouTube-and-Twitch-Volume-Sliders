@@ -171,7 +171,9 @@ export function acquireMediaOutput(window, video, { onPause } = {}) {
         // regardless of the order of the player's other pause listeners.
         if (paused && route.pending) route.onPause?.();
         if (!paused) route.pausing = null;
-        if (!route.pausing) activity(document, route, paused).catch(() => {});
+        if (!route.pausing) {
+          activity(document, route, paused).catch(() => {});
+        }
       });
     }
   }

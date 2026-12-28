@@ -247,6 +247,12 @@ try {
       }
       await page.locator('#tm-volume-options-button').click();
       await page.waitForFunction(() => document.querySelector('#tm-volume-options-normalization-details')?.textContent.includes('Output 17% · Selected 30%'));
+      const cardMotion = await page.locator('.tm-volume-options-normalization-collapse').evaluate(card =>
+        [card, ...card.querySelectorAll('#tm-volume-options-normalization-status, #tm-volume-options-normalization-details')].map(element => {
+          const style = getComputedStyle(element);
+          return [style.animationName, style.opacity, style.transitionProperty.includes('opacity')];
+        }));
+      assert.deepEqual(cardMotion, Array(3).fill(['none', '1', false]), 'normalization text stays opaque');
       const activeFeedbackHeight = await page.locator('.tm-volume-options-normalization-feedback').evaluate(el => Math.round(el.getBoundingClientRect().height));
       const statusSession = await context.newCDPSession(page);
       try {
@@ -279,7 +285,12 @@ try {
       await page.locator('#tm-volume-options-location-video').click();
       await page.keyboard.press('Escape'); await mute.focus(); await page.keyboard.press('Space');
       await page.waitForFunction(() => document.querySelector('video').muted);
-      await page.waitForFunction(() => document.querySelector('#tm-volume-options-normalization-status').textContent === 'Waiting for audio');
+      await page.waitForFunction(() => JSON.parse(document.documentElement.dataset.tmAudioNormalization).status === 'Waiting for audio');
+      const status = page.locator('#tm-volume-options-normalization-status');
+      assert.equal(await status.textContent(), 'Active', 'closed settings skip status updates');
+      await page.locator('#tm-volume-options-button').click();
+      assert.equal(await status.textContent(), 'Waiting for audio', 'reopening renders current status');
+      await page.keyboard.press('Escape');
       assert.equal(await indicator.isVisible(), true);
       assert.equal(await indicator.innerHTML(), artwork);
       await mute.click();

@@ -113,12 +113,13 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
       owned.playback ||= createAudiblePlayback({ window, video: owned.video, selected: owned.preferred / 100,
         onMetrics(metrics) {
           if (session !== owned || owned.generation !== generation || owned.blocked) return;
+          const selectionChanged = owned.metrics?.selected !== metrics.selected;
           owned.metrics = metrics; owned.lastFrame = now();
           sync(owned);
           if (now() - owned.started > 3000) owned.retryDelay = 1000;
           owned.error = null;
           report(owned.video.paused || owned.video.ended || owned.video.readyState < 2 || sourceChanging ? 'Waiting for playback'
-            : owned.track?.muted ? 'Waiting for accessible audio' : isMuted(owned.video) || owned.preferred === 0 ? 'Waiting for audio' : 'Active');
+            : owned.track?.muted ? 'Waiting for accessible audio' : isMuted(owned.video) || owned.preferred === 0 ? 'Waiting for audio' : 'Active', selectionChanged);
         },
         onFailure: error => { if (session === owned && owned.generation === generation) unavailable(owned, error); }
       });
@@ -245,9 +246,11 @@ export function createVolumeNormalizer({ window, getVolume, setVolume, isMuted, 
     getStatus: () => status,
     getDetails() {
       if (session?.sourceConflict) { return 'Turn off the other audio processor, then reload to use Auto-normalize volume.'; }
-      if (!session || !status.startsWith('Active')) return '';
-      const output = Math.round(100 * (session.metrics?.gain || 0));
-      return `${output < session.preferred ? 'Reducing loud audio' : output > session.preferred ? 'Raising quiet audio' : 'No volume adjustment'}\nOutput ${output}% · Selected ${session.preferred}%`;
+      if (!session?.metrics || !status.startsWith('Active')) return '';
+      // Keep the last complete pair until the graph measures the new selection.
+      const { selected, gain } = session.metrics;
+      const output = Math.round(100 * gain);
+      return `${output < selected ? 'Reducing loud audio' : output > selected ? 'Raising quiet audio' : 'No volume adjustment'}\nOutput ${output}% · Selected ${selected}%`;
     },
     getPreferredVolume(video, raw) { return (session?.video === video ? session : retiring.get(video))?.preferred ?? raw; },
     acceptNativeVolume(video) {

@@ -210,7 +210,7 @@ export function createOverlayUi(dependencies) {
     }
 
     function clearExpandedHold(overlay) {
-        overlay.dataset.tmKeepExpanded = 'false';
+        if (overlay.dataset.tmKeepExpanded !== 'false') overlay.dataset.tmKeepExpanded = 'false';
         overlay._expandedHoldUntil = 0;
         clearExpandedHoldTimer(overlay);
     }
@@ -234,7 +234,7 @@ export function createOverlayUi(dependencies) {
             setOverlayExpanded(overlay, true);
             return;
         }
-        overlay.dataset.tmKeepExpanded = 'true';
+        if (overlay.dataset.tmKeepExpanded !== 'true') overlay.dataset.tmKeepExpanded = 'true';
         overlay._expandedHoldUntil = Date.now() + VOLUME_CHANGE_EXPANDED_HOLD_MS;
         setOverlayExpanded(overlay, true);
         scheduleExpandedHoldRelease(overlay);

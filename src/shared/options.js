@@ -24,6 +24,9 @@ export function getOptionsPopupFocusable(popup) {
 
 export function bindOptionsPopupKeyboard({ document, popup, closePopup }) {
   const handler = (event) => {
+    if (event.key !== 'Escape' && event.key !== 'Tab') return;
+    const target = event.target === document ? document.activeElement : event.target;
+    if (!popup.contains(target)) return;
     if (event.key === 'Escape') {
       try {
         if (popup.querySelector('select:open')) return;
@@ -31,9 +34,6 @@ export function bindOptionsPopupKeyboard({ document, popup, closePopup }) {
       event.preventDefault();
       event.stopPropagation();
       closePopup(true);
-      return;
-    }
-    if (event.key !== 'Tab') {
       return;
     }
     const focusable = getOptionsPopupFocusable(popup);
