@@ -67,3 +67,27 @@ test('unfocused page keys belong to the open options dialog but other controls k
   cleanup();
   dom.window.close();
 });
+
+test('removed or hidden dialogs release page keys without restoring focus', t => {
+  const dom = new JSDOM('<div id="host"><div id="popup"><button>Setting</button></div></div>');
+  t.after(() => dom.window.close());
+  const { document, KeyboardEvent } = dom.window;
+  const popup = document.getElementById('popup');
+  const host = popup.parentElement;
+  for (const state of ['removed', 'hidden', 'parent hidden']) {
+    host.append(popup);
+    popup.hidden = state === 'hidden';
+    host.style.display = state === 'parent hidden' ? 'none' : '';
+    if (state === 'removed') popup.remove();
+    for (const key of ['Escape', 'Tab']) {
+      const closed = [];
+      const cleanup = bindOptionsPopupKeyboard({ document, popup, closePopup: restore => closed.push(restore) });
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      cleanup();
+      assert.equal(event.defaultPrevented, false);
+      assert.deepEqual(closed, [false]);
+      assert.equal(document.activeElement, document.body);
+    }
+  }
+});

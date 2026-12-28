@@ -231,6 +231,13 @@ test('short speech peaks do not restart recovery, while a returning loud passage
   for (let i = 0; i < 160; i++) gain = feed(i % 10 === 9 ? loud : quiet);
   assert.ok(gain > held + 7, `recovered only ${gain - held} dB`);
 
+  // Follow the same recovered signal back into a sustained loud passage.
+  for (let i = 0; i < 20; i++) gain = feed(loud);
+  assert.ok(Math.abs(gain - held) < .1, 'loud material restores the original attenuation within one second');
+  for (let i = 0; i < 40; i++) {
+    assert.ok(Math.abs(feed(loud) - held) < .1, 'the cut holds while loud audio continues');
+  }
+
   const mixed = createProgrammeState(.3);
   const mix = power => {
     mixed.frame({ power, rawPower: power, duration: .05 });
@@ -240,4 +247,20 @@ test('short speech peaks do not restart recovery, while a returning loud passage
   const start = mix(loud);
   for (let i = 0; i < 400; i++) gain = mix(i % 40 < 20 ? quiet : loud);
   assert.ok(Math.abs(gain - start) < 1, 'alternating loud passages keep protection');
+});
+
+test('returning loud audio stops accelerated recovery before the rolling reference catches up', () => {
+  const state = createProgrammeState(.3);
+  const feed = power => state.frame({ power, rawPower: power, duration: .05 });
+  const gainDb = () => 20 * Math.log10(state.getProgrammeGain());
+  for (let i = 0; i < 200; i++) feed(.16);
+  const held = gainDb();
+  for (let i = 0; i < 110; i++) feed(i % 10 === 9 ? .16 : .01);
+  assert.ok(gainDb() > held + 4 && gainDb() < -3, 'recovery is underway');
+  for (let i = 0; i < 5; i++) feed(.16);
+  const afterQuarterSecond = gainDb();
+  for (let i = 0; i < 8; i++) feed(.16);
+  assert.ok(gainDb() - afterQuarterSecond < .6, 'fast recovery stops within 250 ms');
+  for (let i = 0; i < 7; i++) feed(.16);
+  assert.ok(Math.abs(gainDb() - held) < .1);
 });

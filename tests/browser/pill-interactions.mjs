@@ -109,6 +109,28 @@ try {
       }
       await page.keyboard.press('Escape');
       assert.equal(await trigger.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await popup.waitFor({ state: 'visible' });
+      await popup.evaluate(element => element.remove());
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => document.activeElement !== document.body), true,
+        'removing the popup leaves Tab free to focus a connected control');
+      assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+
+      if (youtube) {
+        const before = await slider.inputValue();
+        await page.locator('#movie_player').evaluate(player => {
+          player.insertAdjacentHTML('beforeend', '<div class="ytp-settings-menu"><div role="menuitem" tabindex="0">Quality</div></div>');
+          const item = player.querySelector('.ytp-settings-menu [role="menuitem"]');
+          item.addEventListener('keydown', event => { item.textContent = event.key; });
+          item.focus();
+        });
+        for (const key of ['ArrowDown', 'ArrowUp']) {
+          await page.keyboard.press(key);
+          assert.equal(await page.locator('.ytp-settings-menu [role="menuitem"]').textContent(), key);
+          assert.equal(await slider.inputValue(), before);
+        }
+      }
       assert.deepEqual(errors, []);
       console.log(`${platform}: expired hover/focus holds, remaining grace, repeated wheel input, outside drag/release, keyboard focus and Always expanded passed`);
     } finally { await page.close(); }

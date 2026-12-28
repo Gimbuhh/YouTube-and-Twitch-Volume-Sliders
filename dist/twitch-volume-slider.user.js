@@ -3253,6 +3253,10 @@ Output ${output}% \xB7 Selected ${selected}%`;
       const target = event.target === document2 ? document2.activeElement : event.target;
       const unfocused = !target || target === document2.body || target === document2.documentElement;
       if (!unfocused && !popup.contains(target)) return;
+      if (!popup.isConnected || isHiddenFromFocus(popup, document2.documentElement)) {
+        closePopup(false);
+        return;
+      }
       if (event.key === "Escape") {
         try {
           if (popup.querySelector("select:open")) return;

@@ -30,6 +30,12 @@ export function bindOptionsPopupKeyboard({ document, popup, closePopup }) {
     // key then, so the open dialog keeps handling it.
     const unfocused = !target || target === document.body || target === document.documentElement;
     if (!unfocused && !popup.contains(target)) return;
+    // A player rerender can remove the dialog without closing it first.
+    // Release our listeners without consuming the key or restoring focus.
+    if (!popup.isConnected || isHiddenFromFocus(popup, document.documentElement)) {
+      closePopup(false);
+      return;
+    }
     if (event.key === 'Escape') {
       try {
         if (popup.querySelector('select:open')) return;

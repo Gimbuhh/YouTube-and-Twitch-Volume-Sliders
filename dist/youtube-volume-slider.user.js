@@ -3003,6 +3003,10 @@ Output ${output}% \xB7 Selected ${selected}%`;
       const target = event.target === document2 ? document2.activeElement : event.target;
       const unfocused = !target || target === document2.body || target === document2.documentElement;
       if (!unfocused && !popup.contains(target)) return;
+      if (!popup.isConnected || isHiddenFromFocus(popup, document2.documentElement)) {
+        closePopup(false);
+        return;
+      }
       if (event.key === "Escape") {
         try {
           if (popup.querySelector("select:open")) return;
@@ -5255,6 +5259,15 @@ Output ${output}% \xB7 Selected ${selected}%`;
   // src/platforms/youtube.js
   function startYouTubeVolumeSlider() {
     "use strict";
+    if (!document.documentElement) {
+      const observer = new MutationObserver(() => {
+        if (!document.documentElement) return;
+        observer.disconnect();
+        startYouTubeVolumeSlider();
+      });
+      observer.observe(document, { childList: true });
+      return;
+    }
     installPlayerTooltips(window, "youtube");
     let storage = null;
     try {
@@ -5852,7 +5865,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
           keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
           return;
         }
-        if (event.target.closest?.('.ytp-popup:not(button), [role="menu"]')) return;
+        if (event.target.closest?.('.ytp-settings-menu, .ytp-popup:not(button), [role="menu"]')) return;
         if (!player.contains(event.target) && !player.contains(document.activeElement)) return;
         slider.value = String(getUnderlyingVolume(video));
         applyKeyboardVolumeStep(event, { markInteraction: false });

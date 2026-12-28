@@ -46,6 +46,23 @@ for (const platform of ['youtube','twitch']) test(`${platform} artifact metadata
   assert.ok(source.includes('tm-native-graph-meter'), 'artifact includes loudness normalizer');
 });
 
+test('YouTube document-start waits for the root and binds the player exactly once', async t => {
+  const runtime = createRuntime('https://www.youtube.com/watch?v=early', { runScripts: 'outside-only' });
+  t.after(() => runtime.close());
+  const { document, window } = runtime;
+  const source = await readBuiltArtifact('youtube');
+  const root = document.documentElement;
+  root.remove();
+  window.eval(source);
+  document.append(root);
+  const { player, state } = youtubeFixture(document);
+  await waitForTimers(runtime);
+  assert.equal(document.querySelectorAll('#tm-volume-slider-overlay').length, 1);
+  const before = state.volume;
+  player.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  assert.equal(state.volume, before - 5);
+});
+
 test('twitch document-start bootstrap restores saved mute before controls mount', async t => {
   const runtime=createRuntime('https://www.twitch.tv/test',{runScripts:'outside-only'});
   t.after(()=>runtime.close());
