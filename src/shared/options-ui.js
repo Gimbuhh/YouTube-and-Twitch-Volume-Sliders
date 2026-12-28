@@ -86,24 +86,25 @@ export function createOptionsUi(dependencies) {
   }
 
   function syncNormalizationStatus(popup) {
-    if (!popup) return;
+    if (!popup || popup.hidden) return;
     const enabled = isNormalizationEnabled();
     const statusEl = popup.querySelector('#tm-volume-options-normalization-status');
     const status = getNormalizationStatus();
     if (statusEl) {
       if (statusEl.textContent !== status) statusEl.textContent = status;
-      statusEl.dataset.state = getNormalizationStatusState(status);
+      const state = getNormalizationStatusState(status);
+      if (statusEl.dataset.state !== state) statusEl.dataset.state = state;
     }
     const collapse = popup.querySelector('.tm-volume-options-normalization-collapse');
     if (collapse) {
-      collapse.dataset.open = enabled ? 'true' : 'false';
-      collapse.setAttribute('aria-hidden', enabled ? 'false' : 'true');
+      if (collapse.dataset.open !== String(enabled)) collapse.dataset.open = String(enabled);
+      if (collapse.getAttribute('aria-hidden') !== String(!enabled)) collapse.setAttribute('aria-hidden', String(!enabled));
     }
     const detailsEl = popup.querySelector('#tm-volume-options-normalization-details');
     const details = getNormalizationDetails();
     if (detailsEl) {
       if (detailsEl.textContent !== details) detailsEl.textContent = details;
-      detailsEl.hidden = !details;
+      if (detailsEl.hidden !== !details) detailsEl.hidden = !details;
     }
   }
 

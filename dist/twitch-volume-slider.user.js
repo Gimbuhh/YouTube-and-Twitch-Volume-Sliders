@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Twitch Volume Slider
 // @namespace    https://github.com/Gimbuhh/YouTube-and-Twitch-Volume-Sliders
-// @version      3.1.1
+// @version      3.2
 // @description  Compact Twitch volume controls with optional automatic volume normalization.
 // @author       Gimbuhh (Made using AI)
 // @icon         https://static.twitchcdn.net/assets/favicon-32-e29e246c157142c94346.png
@@ -515,6 +515,7 @@
   }
 
   // src/shared/normalization-gain.js
+  var MIN_STARTUP_POWER = 1e-9;
   var NORMALIZATION_PROFILE = Object.freeze({
     targetLufs: -18,
     energyHeadroomLu: 3,
@@ -524,8 +525,9 @@
     holdMs: 20,
     riseDbPerSecond: 24,
     peakDb: -10,
-    referenceDecayLuPerSecond: 3,
-    programmeRecoveryMs: 1200,
+    temporaryWindowMs: 800,
+    referenceDecayLuPerSecond: 6,
+    programmeRecoveryMs: 700,
     recoveryConfirmationMs: 3e3
   });
   function createProgrammeState(selected = 0.3, energyHeadroomLu = NORMALIZATION_PROFILE.energyHeadroomLu) {
@@ -534,7 +536,9 @@
     const targetPower = 10 ** ((NORMALIZATION_PROFILE.targetLufs + 0.691) / 10);
     const energyCeiling = targetPower * 10 ** (energyHeadroomLu / 10);
     const maxBoostGain = 10 ** (6 / 20);
-    let startupGain = 0, waiting = true, programmeGain = 1, time = 0, referenceHold = 0, lowerDuration = 0, historyDuration = 0;
+    const quieterRatio = 10 ** (-1 / 10);
+    let startupGain = 0, waiting = true, programmeGain = 1, temporaryLimit = Infinity;
+    let time = 0, referenceHold = 0, lowerDuration = 0, historyDuration = 0;
     function insertOrdered(entry) {
       let low = 0, high = ordered.length;
       while (low < high) {
@@ -549,10 +553,10 @@
         selected = Math.max(0, Math.min(1, value));
       },
       getProgrammeGain() {
-        return selected <= 0 ? 0 : Math.min(waiting ? startupGain : programmeGain, 1 / selected);
+        return selected <= 0 ? 0 : Math.min(waiting ? startupGain : programmeGain, temporaryLimit, 1 / selected);
       },
       frame(frame) {
-        if (waiting && (frame.rawPower < 1e-9 || frame.power < 1e-9)) return;
+        if (waiting && (frame.rawPower < MIN_STARTUP_POWER || frame.power < MIN_STARTUP_POWER)) return;
         waiting = false;
         time += frame.duration;
         while (history2.length && history2[0].time <= time - 3) {
@@ -575,21 +579,36 @@
             break;
           }
         }
-        lowerDuration = reference < referenceHold * 10 ** (-1 / 10) ? lowerDuration + frame.duration : 0;
-        const recovering = lowerDuration >= NORMALIZATION_PROFILE.recoveryConfirmationMs / 1e3;
-        referenceHold = recovering && referenceHold > targetPower ? Math.max(targetPower, referenceHold * 10 ** (-NORMALIZATION_PROFILE.referenceDecayLuPerSecond * frame.duration / 10)) : referenceHold * 10 ** (-0.5 * frame.duration / 10);
+        const threshold = referenceHold * quieterRatio;
+        const confirmation = NORMALIZATION_PROFILE.recoveryConfirmationMs / 1e3;
+        lowerDuration = frame.power < threshold ? Math.min(confirmation + 0.5, lowerDuration + frame.duration) : Math.max(0, lowerDuration - 2 * frame.duration);
+        const recovering = lowerDuration >= confirmation && reference < threshold;
+        const releasingCut = recovering && referenceHold > targetPower;
+        const decay = releasingCut ? NORMALIZATION_PROFILE.referenceDecayLuPerSecond : 0.5;
+        referenceHold *= 10 ** (-decay * frame.duration / 10);
+        if (releasingCut) referenceHold = Math.max(targetPower, referenceHold);
         if (duration >= 1) referenceHold = Math.max(referenceHold, reference);
         reference = Math.max(reference, referenceHold);
         let desired = Math.min(1 / selected, maxBoostGain, Math.max(0.1, Math.sqrt(targetPower / reference)));
         if (!referenceHold) desired = Math.min(1, desired);
-        if (desired < programmeGain) programmeGain = desired;
-        else {
-          const recovery = time < 3 ? 0.9 : recovering && desired <= 1 ? NORMALIZATION_PROFILE.programmeRecoveryMs / 1e3 : 3;
-          programmeGain = Math.exp(Math.log(programmeGain) + (Math.log(desired) - Math.log(programmeGain)) * (1 - Math.exp(-frame.duration / recovery)));
+        const provisional = referenceHold > 0 && duration < NORMALIZATION_PROFILE.temporaryWindowMs / 1e3;
+        if (provisional || temporaryLimit < Infinity) {
+          const rise = 10 ** (NORMALIZATION_PROFILE.riseDbPerSecond * frame.duration / 20);
+          temporaryLimit = Math.min(desired, temporaryLimit * rise);
+          if (temporaryLimit >= programmeGain) temporaryLimit = Infinity;
         }
+        if (provisional) return;
+        if (desired < programmeGain) {
+          programmeGain = desired;
+          return;
+        }
+        if (recovering && programmeGain < 0.99) desired = Math.min(1, desired);
+        const recovery = time < 3 ? 0.9 : recovering && desired <= 1 ? NORMALIZATION_PROFILE.programmeRecoveryMs / 1e3 : 3;
+        const blend = 1 - Math.exp(-frame.duration / recovery);
+        programmeGain *= (desired / programmeGain) ** blend;
       },
       short(power) {
-        if (waiting && power >= 1e-9) startupGain = Math.min(1, Math.sqrt(energyCeiling / power));
+        if (waiting && power >= MIN_STARTUP_POWER) startupGain = Math.min(1, Math.sqrt(energyCeiling / power));
       }
     };
   }
@@ -896,8 +915,10 @@
           const paused = video.paused || video.ended;
           if (paused && route.pending) route.onPause?.();
           if (!paused) route.pausing = null;
-          if (!route.pausing) activity(document2, route, paused).catch(() => {
-          });
+          if (!route.pausing) {
+            activity(document2, route, paused).catch(() => {
+            });
+          }
         });
       }
     }
@@ -1000,10 +1021,10 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
     this.meter = createLufsMeter(sampleRate);
     this.send = frame => {
       this.port.postMessage(frame);
-      if (frame.rawPower >= 1e-9 && frame.power >= 1e-9) this.measured = true;
+      if (frame.rawPower >= ${MIN_STARTUP_POWER} && frame.power >= ${MIN_STARTUP_POWER}) this.measured = true;
     };
     this.short = power => {
-      if (!this.measured) this.port.postMessage({ attackPower: power });
+      if (!this.measured && power >= ${MIN_STARTUP_POWER}) this.port.postMessage({ attackPower: power });
     };
     this.port.onmessage = () => { this.stopped = true; };
   }
@@ -1047,12 +1068,13 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
     let rate = 0;
     let samples = 0;
     let hasFrame = false;
-    let lastReport = -Infinity;
+    let lastReport = -Infinity, selectionAt = -Infinity;
+    let reading;
     function updateGain() {
       graph?.setGain(programme.getProgrammeGain());
     }
     function short(power) {
-      if (stopped || hasFrame) return;
+      if (stopped || hasFrame || power < MIN_STARTUP_POWER) return;
       programme.short(power);
       updateGain();
     }
@@ -1060,12 +1082,16 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
       if (stopped) return;
       programme.frame(value);
       updateGain();
-      if (value.rawPower >= 1e-9 && value.power >= 1e-9) hasFrame = true;
+      if (value.rawPower >= MIN_STARTUP_POWER && value.power >= MIN_STARTUP_POWER) hasFrame = true;
       const now = window2.performance.now();
-      if (now - lastReport < 100) return;
+      const settled = now - selectionAt >= 25;
+      const percent = Math.round(selected * 100);
+      const freshSelection = settled && reading?.selected !== percent;
+      if (!freshSelection && now - lastReport < 100) return;
       lastReport = now;
+      if (settled || !reading) reading = { selected: percent, gain: graph.readGain() };
       onMetrics({
-        gain: graph.readGain(),
+        ...reading,
         samples,
         delayMs: graph.lookaheadMs,
         backend: "native graph",
@@ -1103,6 +1129,7 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
       setState(next) {
         if (stopped) return;
         if (selected !== next.selected) {
+          selectionAt = window2.performance.now();
           selected = next.selected;
           programme.setSelected(selected);
           graph?.setSelected(selected);
@@ -1136,7 +1163,8 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
         if (stopped) return disposal;
         stopped = true;
         if (!gate) {
-          return disposal = Promise.resolve(output.restore());
+          disposal = Promise.resolve(output.restore());
+          return disposal;
         }
         const at = mediaTransitionTime(context);
         gate.gain.cancelScheduledValues(at);
@@ -1155,10 +1183,11 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
           video.volume = 0;
           return waitForMediaRender(window2, context, context.currentTime + (context.baseLatency || 0) + 256 / context.sampleRate);
         });
-        return disposal = output.restore(silenced2).then(() => {
+        disposal = output.restore(silenced2).then(() => {
           graph?.dispose();
           gate.disconnect();
         });
+        return disposal;
       }
     };
     function fail(error) {
@@ -1389,12 +1418,13 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
           selected: owned.preferred / 100,
           onMetrics(metrics) {
             if (session !== owned || owned.generation !== generation || owned.blocked) return;
+            const selectionChanged = owned.metrics?.selected !== metrics.selected;
             owned.metrics = metrics;
             owned.lastFrame = now();
             sync(owned);
             if (now() - owned.started > 3e3) owned.retryDelay = 1e3;
             owned.error = null;
-            report(owned.video.paused || owned.video.ended || owned.video.readyState < 2 || sourceChanging ? "Waiting for playback" : owned.track?.muted ? "Waiting for accessible audio" : isMuted(owned.video) || owned.preferred === 0 ? "Waiting for audio" : "Active");
+            report(owned.video.paused || owned.video.ended || owned.video.readyState < 2 || sourceChanging ? "Waiting for playback" : owned.track?.muted ? "Waiting for accessible audio" : isMuted(owned.video) || owned.preferred === 0 ? "Waiting for audio" : "Active", selectionChanged);
           },
           onFailure: (error) => {
             if (session === owned && owned.generation === generation) unavailable(owned, error);
@@ -1594,10 +1624,11 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
         if (session?.sourceConflict) {
           return "Turn off the other audio processor, then reload to use Auto-normalize volume.";
         }
-        if (!session || !status.startsWith("Active")) return "";
-        const output = Math.round(100 * (session.metrics?.gain || 0));
-        return `${output < session.preferred ? "Reducing loud audio" : output > session.preferred ? "Raising quiet audio" : "No volume adjustment"}
-Output ${output}% \xB7 Selected ${session.preferred}%`;
+        if (!session?.metrics || !status.startsWith("Active")) return "";
+        const { selected, gain } = session.metrics;
+        const output = Math.round(100 * gain);
+        return `${output < selected ? "Reducing loud audio" : output > selected ? "Raising quiet audio" : "No volume adjustment"}
+Output ${output}% \xB7 Selected ${selected}%`;
       },
       getPreferredVolume(video, raw) {
         return (session?.video === video ? session : retiring.get(video))?.preferred ?? raw;
@@ -2116,7 +2147,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       window2.setTimeout(() => finishExpandedHoldIfDue(overlay), 0);
     }
     function clearExpandedHold(overlay) {
-      overlay.dataset.tmKeepExpanded = "false";
+      if (overlay.dataset.tmKeepExpanded !== "false") overlay.dataset.tmKeepExpanded = "false";
       overlay._expandedHoldUntil = 0;
       clearExpandedHoldTimer(overlay);
     }
@@ -2138,7 +2169,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         setOverlayExpanded(overlay, true);
         return;
       }
-      overlay.dataset.tmKeepExpanded = "true";
+      if (overlay.dataset.tmKeepExpanded !== "true") overlay.dataset.tmKeepExpanded = "true";
       overlay._expandedHoldUntil = Date.now() + VOLUME_CHANGE_EXPANDED_HOLD_MS;
       setOverlayExpanded(overlay, true);
       scheduleExpandedHoldRelease(overlay);
@@ -3218,6 +3249,14 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
   }
   function bindOptionsPopupKeyboard({ document: document2, popup, closePopup }) {
     const handler = (event) => {
+      if (event.key !== "Escape" && event.key !== "Tab") return;
+      const target = event.target === document2 ? document2.activeElement : event.target;
+      const unfocused = !target || target === document2.body || target === document2.documentElement;
+      if (!unfocused && !popup.contains(target)) return;
+      if (!popup.isConnected || isHiddenFromFocus(popup, document2.documentElement)) {
+        closePopup(false);
+        return;
+      }
       if (event.key === "Escape") {
         try {
           if (popup.querySelector("select:open")) return;
@@ -3228,19 +3267,16 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         closePopup(true);
         return;
       }
-      if (event.key !== "Tab") {
-        return;
-      }
       const focusable = getOptionsPopupFocusable(popup);
       if (!focusable.length) {
         return;
       }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
+      if (event.shiftKey && (unfocused || document2.activeElement === first || document2.activeElement === popup)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
+      } else if (!event.shiftKey && (unfocused || document2.activeElement === last || document2.activeElement === popup)) {
         event.preventDefault();
         first.focus();
       }
@@ -3310,7 +3346,6 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             @media (prefers-reduced-motion: reduce) {
                 #{{optionsButtonId}} .tm-options-handle,
                 #{{optionsPopupId}} .tm-volume-options-normalization-collapse,
-                #{{optionsPopupId}} #tm-volume-options-normalization-details,
                 .tm-volume-options-checkbox,
                 .tm-volume-options-checkbox::after {
                     animation: none;
@@ -3338,7 +3373,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 line-height: 1;
                 max-height: 70vh;
                 max-width: calc(100vw - 16px);
-                min-width: 288px;
+                min-width: 0;
                 outline: none;
                 overflow: hidden;
                 position: absolute;
@@ -3379,7 +3414,17 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 padding: 8px 16px 10px;
                 line-height: 20px;
             }
+            #{{optionsPopupId}}.tm-compact .tm-volume-options-header {
+                display: none;
+            }
+            #{{optionsPopupId}}.tm-compact .tm-volume-options-body {
+                padding-top: 0;
+            }
+            #{{optionsPopupId}}.tm-compact .tm-volume-options-mode {
+                padding-block: 4px;
+            }
             #{{optionsPopupId}} select {
+                min-width: 0;
                 -webkit-appearance: none;
                 appearance: none;
                 background-color: rgba(255, 255, 255, 0.08);
@@ -3435,29 +3480,19 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 outline: 2px solid {{accentDark}};
                 outline-offset: -2px;
             }
-            @keyframes tm-volume-options-fade-in {
-                from {
-                    opacity: 0;
-                }
-                to {
-                    opacity: 1;
-                }
-            }
             #{{optionsPopupId}} .tm-volume-options-normalization-collapse {
                 display: grid;
                 grid-template-rows: 0fr;
                 margin-top: 0;
-                opacity: 0;
                 pointer-events: none;
-                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease, visibility 0s linear 200ms;
+                transition: grid-template-rows 200ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 200ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 200ms;
                 visibility: hidden;
             }
             #{{optionsPopupId}} .tm-volume-options-normalization-collapse[data-open="true"] {
                 grid-template-rows: 1fr;
                 margin-top: 6px;
-                opacity: 1;
                 pointer-events: auto;
-                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease 30ms, visibility 0s linear 0s;
+                transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), margin-top 220ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
                 visibility: visible;
             }
             #{{optionsPopupId}} .tm-volume-options-normalization-collapse-inner {
@@ -3497,7 +3532,6 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
                 background: #e85d5d;
             }
             #{{optionsPopupId}} #tm-volume-options-normalization-details {
-                animation: tm-volume-options-fade-in 160ms ease;
                 white-space: pre-line;
             }
             #{{optionsPopupId}} .tm-volume-options-step-setting {
@@ -3981,24 +4015,25 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       });
     }
     function syncNormalizationStatus(popup) {
-      if (!popup) return;
+      if (!popup || popup.hidden) return;
       const enabled = isNormalizationEnabled();
       const statusEl = popup.querySelector("#tm-volume-options-normalization-status");
       const status = getNormalizationStatus();
       if (statusEl) {
         if (statusEl.textContent !== status) statusEl.textContent = status;
-        statusEl.dataset.state = getNormalizationStatusState(status);
+        const state = getNormalizationStatusState(status);
+        if (statusEl.dataset.state !== state) statusEl.dataset.state = state;
       }
       const collapse = popup.querySelector(".tm-volume-options-normalization-collapse");
       if (collapse) {
-        collapse.dataset.open = enabled ? "true" : "false";
-        collapse.setAttribute("aria-hidden", enabled ? "false" : "true");
+        if (collapse.dataset.open !== String(enabled)) collapse.dataset.open = String(enabled);
+        if (collapse.getAttribute("aria-hidden") !== String(!enabled)) collapse.setAttribute("aria-hidden", String(!enabled));
       }
       const detailsEl = popup.querySelector("#tm-volume-options-normalization-details");
       const details = getNormalizationDetails();
       if (detailsEl) {
         if (detailsEl.textContent !== details) detailsEl.textContent = details;
-        detailsEl.hidden = !details;
+        if (detailsEl.hidden !== !details) detailsEl.hidden = !details;
       }
     }
     function syncOptionsPopupState(popup) {
@@ -5080,7 +5115,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       const btn = document2.createElement("button");
       btn.id = optionsButtonId;
       btn.type = "button";
-      btn.setAttribute("aria-haspopup", "true");
+      btn.setAttribute("aria-haspopup", "dialog");
       btn.setAttribute("aria-expanded", "false");
       configureButton?.(btn, slot);
       btn.appendChild(createOptionsButtonIconSvg(document2));
@@ -5126,6 +5161,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
     let outsideHandler = null;
     let keyboardCleanup = null;
     let repositionHandler = null;
+    let resizeObserver = null;
+    let resizeFrame = null;
     let opener = null;
     const getOptionsPopup = () => document2.getElementById(optionsPopupId);
     const isOptionsPopupOpen = () => {
@@ -5166,18 +5203,38 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       const hostRect = host.getBoundingClientRect();
       const btnRect = btn.getBoundingClientRect();
       const bottomPx = getAnchorBottomPx ? getAnchorBottomPx(hostRect, btnRect, host) : hostRect.bottom - btnRect.top + 8;
-      popup.style.right = `${Math.max(8, hostRect.right - btnRect.right)}px`;
+      const margin = 8;
+      const viewport = window2.visualViewport;
+      const viewportLeft = viewport?.offsetLeft ?? 0;
+      const left = Math.max(hostRect.left, viewportLeft) + margin;
+      const right = Math.min(hostRect.right, viewportLeft + (viewport?.width ?? window2.innerWidth)) - margin;
+      const width = Math.max(0, Math.min(320, right - left));
+      const edge = Math.max(left + width, Math.min(right, btnRect.right));
+      popup.style.maxWidth = `${width}px`;
+      popup.style.right = `${hostRect.right - edge}px`;
       popup.style.bottom = `${Math.max(8, bottomPx)}px`;
       popup.style.left = "auto";
       popup.style.top = "auto";
-      const margin = 8;
       const viewportHeight = window2.visualViewport?.height ?? window2.innerHeight;
       const hostHeight = hostRect.height - Math.max(margin, bottomPx) - margin;
-      popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(hostHeight, viewportHeight - margin * 2)))}px`;
+      const height = Math.max(0, Math.floor(Math.min(hostHeight, viewportHeight - margin * 2)));
+      popup.style.maxHeight = `${height}px`;
       const body = popup.querySelector(".tm-volume-options-body");
       if (!body) return;
+      const compact = hostRect.height > 0 && height < 200;
+      popup.classList.toggle("tm-compact", compact);
+      const mode = popup.querySelector(".tm-volume-options-mode");
+      const parent = compact ? body : popup;
+      if (mode.parentElement !== parent) {
+        const before = compact ? body.firstChild : popup.querySelector(".tm-volume-options-tabs");
+        const focused = document2.activeElement;
+        if (parent.moveBefore) parent.moveBefore(mode, before);
+        else {
+          parent.insertBefore(mode, before);
+          if (mode.contains(focused)) focused.focus({ preventScroll: true });
+        }
+      }
       if (resetScroll) body.scrollTop = 0;
-      else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
     }
     function openVolumeOptionsPopup() {
       beforeOpen?.();
@@ -5185,8 +5242,8 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       const popup = ensureOptionsPopup();
       if (!popup) return;
       opener = document2.activeElement;
-      refreshOptionsPopupState();
       popup.removeAttribute("hidden");
+      refreshOptionsPopupState();
       positionOptionsPopup(popup, true);
       onOpen?.(popup);
       document2.getElementById(optionsButtonId)?.setAttribute("aria-expanded", "true");
@@ -5203,7 +5260,22 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         keyboardCleanup = bindOptionsPopupKeyboard({ document: document2, popup, closePopup: closeVolumeOptionsPopup });
       }
       if (!repositionHandler) {
-        repositionHandler = () => positionOptionsPopup(popup);
+        const host = getHost();
+        repositionHandler = () => {
+          if (resizeFrame !== null) return;
+          resizeFrame = window2.requestAnimationFrame(() => {
+            resizeFrame = null;
+            if (!popup.isConnected || getHost() !== host) {
+              closeVolumeOptionsPopup();
+              return;
+            }
+            positionOptionsPopup(popup);
+          });
+        };
+        if (window2.ResizeObserver) {
+          resizeObserver = new window2.ResizeObserver(repositionHandler);
+          resizeObserver.observe(host);
+        }
         window2.addEventListener("resize", repositionHandler, true);
         window2.visualViewport?.addEventListener("resize", repositionHandler, true);
         window2.visualViewport?.addEventListener("scroll", repositionHandler, true);
@@ -5225,6 +5297,10 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       keyboardCleanup?.();
       keyboardCleanup = null;
       if (repositionHandler) {
+        resizeObserver?.disconnect();
+        resizeObserver = null;
+        if (resizeFrame !== null) window2.cancelAnimationFrame(resizeFrame);
+        resizeFrame = null;
         window2.removeEventListener("resize", repositionHandler, true);
         window2.visualViewport?.removeEventListener("resize", repositionHandler, true);
         window2.visualViewport?.removeEventListener("scroll", repositionHandler, true);
@@ -5740,7 +5816,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       valueLabelId: VALUE_LABEL_ID,
       panelDropShadow: VOLUME_PANEL_DROP_SHADOW
     });
-    const { updateSliderBar, updateVolumeIndicator, setOverlayExpanded, shouldKeepOverlayExpanded, clearExpandedHold, collapseOverlayIfIdle, markVolumeChangedWhileExpanded, makeVolumeIndicatorSvg, populateSliderTicks } = createOverlayUi({
+    const { updateSliderBar, updateVolumeIndicator, setOverlayExpanded, clearExpandedHold, collapseOverlayIfIdle, markVolumeChangedWhileExpanded, makeVolumeIndicatorSvg, populateSliderTicks } = createOverlayUi({
       document,
       window,
       isAlwaysExpandedEnabled,
@@ -5809,7 +5885,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             parent = parent.return;
           }
         }
-      } catch (e) {
+      } catch {
       }
       cachedApi = null;
       cachedApiFromElement = null;
@@ -5828,7 +5904,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           const vol = api.getVolume();
           return Math.round((typeof vol === "number" ? vol : 0) * 100);
         }
-      } catch (e) {
+      } catch {
       }
       return Math.round((Number(video?.volume) || 0) * 100);
     }
@@ -5848,7 +5924,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           nativeVolumeOwners.delete(video);
           api.setVolume(Math.min(1, Math.max(0, value / 100)));
           return;
-        } catch (e) {
+        } catch {
         }
       }
       nativeVolumeOwners.add(video);
@@ -5861,7 +5937,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
       try {
         const api = getTwitchPlayerApi(video);
         if (api && api.isMuted && !nativeMuteOwners.has(video)) return api.isMuted();
-      } catch (e) {
+      } catch {
       }
       return !!video.muted;
     }
@@ -5882,7 +5958,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           setNativeVideoMuted(video, nextMuted);
           return;
         }
-      } catch (e) {
+      } catch {
       }
       nativeMuteOwners.add(video);
       setNativeVideoMuted(video, nextMuted);
@@ -5929,7 +6005,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           if (api?.setMuted && (!api.isMuted || !api.isMuted())) {
             api.setMuted(true);
           }
-        } catch (e) {
+        } catch {
         }
         if (!video.muted || !video.defaultMuted) {
           setNativeVideoMuted(video, true);
@@ -5959,7 +6035,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
         }
         updateSliderBar(slider);
         updateVolumeIndicator(document.getElementById(OVERLAY_ID), displayValue, muted);
-      } catch (e) {
+      } catch {
       }
     }
     const {
@@ -6324,7 +6400,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
           if (!muted) {
             scheduleSaveVolume(playerVolume);
           }
-        } catch (e) {
+        } catch {
         }
       };
       video.addEventListener("volumechange", onVideoVolumeChange);
@@ -6630,7 +6706,7 @@ Output ${output}% \xB7 Selected ${session.preferred}%`;
             return window.location.pathname;
           }
           return new URL(String(urlArg), window.location.href).pathname;
-        } catch (e) {
+        } catch {
           return window.location.pathname;
         }
       };

@@ -1,5 +1,5 @@
 import { createLufsMeter } from './lufs-meter.js';
-import { createProgrammeState } from './normalization-gain.js';
+import { createProgrammeState, MIN_STARTUP_POWER } from './normalization-gain.js';
 import { createNativeGainGraph } from './normalization-graph.js';
 import { acquireMediaOutput, mediaTransitionTime, waitForMediaRender } from './normalization-output.js';
 
@@ -16,10 +16,10 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
     this.meter = createLufsMeter(sampleRate);
     this.send = frame => {
       this.port.postMessage(frame);
-      if (frame.rawPower >= 1e-9 && frame.power >= 1e-9) this.measured = true;
+      if (frame.rawPower >= ${MIN_STARTUP_POWER} && frame.power >= ${MIN_STARTUP_POWER}) this.measured = true;
     };
     this.short = power => {
-      if (!this.measured) this.port.postMessage({ attackPower: power });
+      if (!this.measured && power >= ${MIN_STARTUP_POWER}) this.port.postMessage({ attackPower: power });
     };
     this.port.onmessage = () => { this.stopped = true; };
   }
@@ -69,14 +69,15 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
   let rate = 0;
   let samples = 0;
   let hasFrame = false;
-  let lastReport = -Infinity;
+  let lastReport = -Infinity, selectionAt = -Infinity;
+  let reading;
 
   function updateGain() {
     graph?.setGain(programme.getProgrammeGain());
   }
 
   function short(power) {
-    if (stopped || hasFrame) return;
+    if (stopped || hasFrame || power < MIN_STARTUP_POWER) return;
     programme.short(power);
     updateGain();
   }
@@ -85,12 +86,18 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
     if (stopped) return;
     programme.frame(value);
     updateGain();
-    if (value.rawPower >= 1e-9 && value.power >= 1e-9) hasFrame = true;
+    if (value.rawPower >= MIN_STARTUP_POWER && value.power >= MIN_STARTUP_POWER) hasFrame = true;
     const now = window.performance.now();
-    if (now - lastReport < 100) return;
+    // Give the 5 ms ramp time to settle. Keep sending watchdog frames
+    // during long drags, even when no new reading is ready to display.
+    const settled = now - selectionAt >= 25;
+    const percent = Math.round(selected * 100);
+    const freshSelection = settled && reading?.selected !== percent;
+    if (!freshSelection && now - lastReport < 100) return;
     lastReport = now;
+    if (settled || !reading) reading = { selected: percent, gain: graph.readGain() };
     onMetrics({
-      gain: graph.readGain(),
+      ...reading,
       samples,
       delayMs: graph.lookaheadMs,
       backend: 'native graph',
@@ -124,6 +131,7 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
     setState(next) {
       if (stopped) return;
       if (selected !== next.selected) {
+        selectionAt = window.performance.now();
         selected = next.selected;
         programme.setSelected(selected);
         graph?.setSelected(selected);
@@ -161,7 +169,8 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
       if (stopped) return disposal;
       stopped = true;
       if (!gate) {
-        return disposal = Promise.resolve(output.restore());
+        disposal = Promise.resolve(output.restore());
+        return disposal;
       }
       const at = mediaTransitionTime(context);
       gate.gain.cancelScheduledValues(at);
@@ -183,10 +192,11 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
         // Use the audio clock, which can advance in batches on Chromium.
         return waitForMediaRender(window, context, context.currentTime + (context.baseLatency || 0) + 256 / context.sampleRate);
       });
-      return disposal = output.restore(silenced).then(() => {
+      disposal = output.restore(silenced).then(() => {
         graph?.dispose();
         gate.disconnect();
       });
+      return disposal;
     }
   };
 

@@ -81,9 +81,11 @@ Install the latest release: [YouTube userscript](https://github.com/Gimbuhh/YouT
 
 ## Settings
 
-Open **Volume Slider Options** beside the player’s native settings button. **Mode** stays above the tabs: choose On, Off, or Replace native. Replace native always uses the site's original volume position. Its arrow points up while choices are open and down when closed. **General** contains audio normalization, adjustment step, and behavior. **Appearance** contains icon style and bar thickness, plus size and opacity when **General → Show on video** is enabled.
+Open **Volume Slider Options** beside the player’s native settings button. Choose On, Off, or Replace native under **Mode**. In short players, **Mode** scrolls with the settings below the tabs. Replace native always uses the site's original volume position. Its arrow points up while choices are open and down when closed. **General** contains audio normalization, adjustment step, and behavior. **Appearance** contains icon style and bar thickness, plus size and opacity when **General → Show on video** is enabled.
 
-Options opens with the menu focused. Press Tab to enter the first setting, or Shift+Tab to enter the last. With a tab focused, Left/Right Arrow switches tabs; Home/End selects the first/last tab. Tab moves through the visible controls, and Escape closes Options.
+When Options opens, press Tab to reach the first control or Shift+Tab to reach the last. With a tab focused, Left and Right switch tabs. Home and End select the first and last tab. Escape closes Options and returns focus to the options button.
+
+If you move focus to another control or the player hides or removes the dialog, Options releases Tab and Escape. In YouTube’s player menus, Up and Down navigate the menu without changing the volume.
 
 <table>
   <tr>
@@ -111,11 +113,11 @@ The Twitch script also runs a small keyboard relay in Twitch's official extensio
 
 ## Loudness normalization
 
-**Auto-normalize volume** keeps videos and streams closer in loudness and reduces loud spikes. Your slider stays at the volume you choose.
+**Auto-normalize volume** keeps videos and streams closer in loudness and reduces loud spikes. Quiet audio recovers sooner after a loud passage or a brief spike following silence. Your slider stays at the volume you choose.
 
 Enable it in **Volume Slider Options → General → Audio → Auto-normalize volume**. It starts off and saves separately for YouTube and Twitch.
 
-- **Status:** A waveform icon shows it’s on and reports live output on hover. **Selected** versus **Output** shows the adjusted level.
+- **Status:** A waveform icon shows it’s on and reports live output on hover. In Audio settings, **Selected** shows your slider setting and **Output** shows the adjusted level. Both update together without fading.
 - **Limits:** It adds a small audio delay and won’t make every source equally loud. If unavailable, ordinary playback continues at your chosen volume.
 - **Privacy:** Audio stays on your device, with no microphone access, recording, or uploads.
 

@@ -38,6 +38,8 @@ Firefox compatibility runs by default; use `npm run test:firefox` to isolate it.
 
 The Firefox suite requires continuous processed audio, peak protection, wheel/label/track synchronization, pause/mute recovery, source restarts and disable/re-enable on both sites. It also runs the 45 native gain graph cases at 44.1/48/96 kHz, including boosted stereo/surround peaks and overlapping gain changes against a continuous exponential reference. Assertions use fresh buffer channel views because Firefox detaches earlier views when a source acquires its buffer. The broader UI/zoom and synthetic page-stall suites remain Chrome-specific.
 
+The rapid gain test in `tests/browser/native-gain-graph.mjs` renders a constant signal in a separate offline context at each sample rate. This measures any scaling the browser applies when reading samples, including in Brave. An unstable, nonfinite or nonpositive reference fails the test. The test divides the graph output by that independent scale and checks every sample after the lookahead delay against the expected exponential curve. The maximum absolute error must stay below `2e-7`. A gain error inside the graph cannot change the reference.
+
 Options-button motion checks verify all three slider handles move with the menu state, return after Escape and outside dismissal, reverse during rapid toggles, preserve button geometry, and switch instantly under reduced motion on both sites.
 
 Every smoke scenario rejects uncaught page errors before reporting success. This gate was verified by injecting an asynchronous exception into a temporary built artifact: the ordinary suite passed, while the altered artifact failed with the injected error.

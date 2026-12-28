@@ -563,6 +563,50 @@ for (const config of platforms) {
     }
   });
 
+  test(`${config.file}: rapid adjustments display only matching output and selection readings`, async t => {
+    const f = await prepare(config, t, { saved: true });
+    await f.advance();
+    const slider = f.document.getElementById('tm-volume-slider-range');
+    const details = f.document.getElementById('tm-volume-options-normalization-details');
+    const before = details.textContent;
+    for (const value of [5, 95, 25]) {
+      slider.value = String(value);
+      slider.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+      assert.equal(details.textContent, before);
+      await f.advance(.02);
+    }
+    await f.advance(.2);
+    assert.equal(details.textContent, `Reducing loud audio\nOutput ${f.outputVolume()}% · Selected 25%`);
+    assert.ok(f.outputVolume() > 0 && f.outputVolume() < 10);
+    for (let i = 0; i < 100; i++) {
+      slider.value = String(20 + i % 60);
+      slider.dispatchEvent(new f.window.Event('input', { bubbles: true }));
+      await f.advance(.02);
+    }
+    await f.advance(.2);
+    assert.equal(f.audio.captures, 1, 'a long drag keeps the audio watchdog alive');
+    assert.match(details.textContent, /Selected 59%$/);
+  });
+
+  test(`${config.file}: hidden normalization status stays idle and refreshes on reopen`, async t => {
+    const f = await prepare(config, t, { saved: true, controlledTime: true });
+    await f.advance();
+    const button = f.document.getElementById('tm-volume-options-button');
+    const status = f.document.getElementById('tm-volume-options-normalization-status');
+    assert.equal(status.textContent, 'Active');
+    button.click();
+    const changes = [];
+    const observer = new f.window.MutationObserver(records => changes.push(...records));
+    observer.observe(status.parentElement, { attributes: true, childList: true, subtree: true });
+    f.audio.paused = true;
+    f.video.dispatchEvent(new f.window.Event('pause'));
+    await f.advance(1);
+    observer.disconnect();
+    assert.equal(changes.length, 0);
+    button.click();
+    assert.equal(status.textContent, 'Waiting for playback');
+  });
+
   test(`${config.file}: normalization icon survives ordinary idle states and hides for analysis problems`, async t => {
     const f = await prepare(config, t, { saved: true, controlledTime: true });
     const indicator = f.document.querySelector('.tm-normalization-icon');

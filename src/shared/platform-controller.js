@@ -161,7 +161,7 @@ export function createOptionsButtonController({
     const btn = document.createElement('button');
     btn.id = optionsButtonId;
     btn.type = 'button';
-    btn.setAttribute('aria-haspopup', 'true');
+    btn.setAttribute('aria-haspopup', 'dialog');
     btn.setAttribute('aria-expanded', 'false');
     configureButton?.(btn, slot);
     btn.appendChild(createOptionsButtonIconSvg(document));
@@ -210,6 +210,8 @@ export function createOptionsPopupController({
   let outsideHandler = null;
   let keyboardCleanup = null;
   let repositionHandler = null;
+  let resizeObserver = null;
+  let resizeFrame = null;
   let opener = null;
 
   const getOptionsPopup = () => document.getElementById(optionsPopupId);
@@ -260,21 +262,42 @@ export function createOptionsPopupController({
       ? getAnchorBottomPx(hostRect, btnRect, host)
       : hostRect.bottom - btnRect.top + 8;
 
-    popup.style.right = `${Math.max(8, hostRect.right - btnRect.right)}px`;
+    const margin = 8;
+    const viewport = window.visualViewport;
+    const viewportLeft = viewport?.offsetLeft ?? 0;
+    const left = Math.max(hostRect.left, viewportLeft) + margin;
+    const right = Math.min(hostRect.right, viewportLeft + (viewport?.width ?? window.innerWidth)) - margin;
+    const width = Math.max(0, Math.min(320, right - left));
+    const edge = Math.max(left + width, Math.min(right, btnRect.right));
+    popup.style.maxWidth = `${width}px`;
+    popup.style.right = `${hostRect.right - edge}px`;
     popup.style.bottom = `${Math.max(8, bottomPx)}px`;
     popup.style.left = 'auto';
     popup.style.top = 'auto';
 
-    const margin = 8;
     // Scrolling must not change the player's menu height or its anchor.
     const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
     const hostHeight = hostRect.height - Math.max(margin, bottomPx) - margin;
-    popup.style.maxHeight = `${Math.floor(Math.max(120, Math.min(hostHeight, viewportHeight - margin * 2)))}px`;
+    const height = Math.max(0, Math.floor(Math.min(hostHeight, viewportHeight - margin * 2)));
+    popup.style.maxHeight = `${height}px`;
 
     const body = popup.querySelector('.tm-volume-options-body');
     if (!body) return;
+    // The full header takes about 125px. Leave room for two 36px rows.
+    const compact = hostRect.height > 0 && height < 200;
+    popup.classList.toggle('tm-compact', compact);
+    const mode = popup.querySelector('.tm-volume-options-mode');
+    const parent = compact ? body : popup;
+    if (mode.parentElement !== parent) {
+      const before = compact ? body.firstChild : popup.querySelector('.tm-volume-options-tabs');
+      const focused = document.activeElement;
+      if (parent.moveBefore) parent.moveBefore(mode, before);
+      else {
+        parent.insertBefore(mode, before);
+        if (mode.contains(focused)) focused.focus({ preventScroll: true });
+      }
+    }
     if (resetScroll) body.scrollTop = 0;
-    else body.scrollTop = Math.min(body.scrollTop, Math.max(0, body.scrollHeight - body.clientHeight));
   }
 
   function openVolumeOptionsPopup() {
@@ -284,8 +307,8 @@ export function createOptionsPopupController({
     if (!popup) return;
 
     opener = document.activeElement;
-    refreshOptionsPopupState();
     popup.removeAttribute('hidden');
+    refreshOptionsPopupState();
     positionOptionsPopup(popup, true);
     onOpen?.(popup);
     document.getElementById(optionsButtonId)?.setAttribute('aria-expanded', 'true');
@@ -303,7 +326,22 @@ export function createOptionsPopupController({
       keyboardCleanup = bindOptionsPopupKeyboard({ document, popup, closePopup: closeVolumeOptionsPopup });
     }
     if (!repositionHandler) {
-      repositionHandler = () => positionOptionsPopup(popup);
+      const host = getHost();
+      repositionHandler = () => {
+        if (resizeFrame !== null) return;
+        resizeFrame = window.requestAnimationFrame(() => {
+          resizeFrame = null;
+          if (!popup.isConnected || getHost() !== host) {
+            closeVolumeOptionsPopup();
+            return;
+          }
+          positionOptionsPopup(popup);
+        });
+      };
+      if (window.ResizeObserver) {
+        resizeObserver = new window.ResizeObserver(repositionHandler);
+        resizeObserver.observe(host);
+      }
       window.addEventListener('resize', repositionHandler, true);
       window.visualViewport?.addEventListener('resize', repositionHandler, true);
       window.visualViewport?.addEventListener('scroll', repositionHandler, true);
@@ -327,6 +365,10 @@ export function createOptionsPopupController({
     keyboardCleanup?.();
     keyboardCleanup = null;
     if (repositionHandler) {
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      if (resizeFrame !== null) window.cancelAnimationFrame(resizeFrame);
+      resizeFrame = null;
       window.removeEventListener('resize', repositionHandler, true);
       window.visualViewport?.removeEventListener('resize', repositionHandler, true);
       window.visualViewport?.removeEventListener('scroll', repositionHandler, true);

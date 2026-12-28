@@ -26,6 +26,11 @@ test('generated worklet stops startup messages within the first measured block a
     runInNewContext(code, { sampleRate, registerProcessor: (_, value) => { Processor = value; },
       AudioWorkletProcessor: class { constructor() { this.port = { postMessage: value => messages.push(value) }; } } });
     const processor = new Processor(), samples = new Float32Array(size).fill(.1);
+    const silence = new Float32Array(size);
+    for (let offset = 0; offset < sampleRate; offset += size) processor.process([[silence, silence]]);
+    assert.ok(messages.length >= 20, 'silent programme frames still reach the watchdog');
+    assert.ok(messages.every(value => value.rawPower === 0 && value.attackPower == null));
+    messages.length = 0;
     for (let offset = 0; offset < sampleRate * .2; offset += size) processor.process([[samples, samples]]);
     const first = messages.findIndex(value => value.rawPower >= 1e-9 && value.power >= 1e-9);
     assert.ok(first > 0, `${sampleRate}/${size}: startup and programme measurements required`);

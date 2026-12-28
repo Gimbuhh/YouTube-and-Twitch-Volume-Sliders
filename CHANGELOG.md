@@ -1,5 +1,23 @@
 # Changelog
 
+## v3.2 - 2026-12-29
+
+### Audio normalization
+
+- **Faster recovery** - Auto-normalize volume brings quiet speech back sooner after a loud passage, even when some words are louder than others. A brief spike after silence no longer leaves the next few seconds unusually quiet.
+- **Steadier feedback** - The audio panel keeps its text visible without fading. During rapid volume changes, Output and Selected update together.
+- **Less background work** - The player skips unnecessary updates while settings are closed and sends fewer audio measurements during silent startup.
+
+### Volume Slider Options
+
+- **Compact players** - Settings fit inside smaller players and adjust as the player resizes. In short players, Mode scrolls with the settings so more controls fit below the tabs.
+- **Keyboard and screen reader support** - The options button announces a dialog. Tab and Escape keep working when you move to another control or the player hides or removes the dialog.
+
+### Fixes
+
+- **YouTube startup** - The slider loads even when the userscript starts before YouTube creates the page.
+- **YouTube menu navigation** - Up and Down move through YouTube's own player menus again instead of changing the volume.
+
 ## v3.1.1 - 2026-12-11
 
 ### Fixes
