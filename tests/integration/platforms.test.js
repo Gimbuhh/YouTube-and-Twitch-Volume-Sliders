@@ -1570,3 +1570,25 @@ for (const config of platforms) test(`${config.name}: storage events sync settin
   }));
   assert.equal(runtime.document.getElementById('tm-volume-slider-range').dataset.tmVolumeStep, '10');
 });
+
+test('YouTube: arrows inside a native player menu reach the menu instead of changing volume', async () => {
+  const {runtime,fixture}=await loadPlatform(platforms[0],(current,{player})=>{
+    player.insertAdjacentHTML('beforeend','<div class="ytp-popup ytp-settings-menu"><div role="menu"><div id="menu-item" role="menuitem" tabindex="0">Quality</div></div></div>');
+    player.tabIndex=0;
+  });
+  const press=(target)=>{
+    target.focus();
+    const event=new runtime.window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true});
+    target.dispatchEvent(event);
+    return event;
+  };
+  const item=runtime.document.getElementById('menu-item');
+  let received=0;
+  item.addEventListener('keydown',()=>{received++;});
+  const before=fixture.state.volume;
+  assert.equal(press(item).defaultPrevented,false);
+  assert.equal(received,1);
+  assert.equal(fixture.state.volume,before);
+  assert.equal(press(fixture.player).defaultPrevented,true);
+  assert.equal(fixture.state.volume,before-5);
+});

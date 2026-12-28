@@ -579,8 +579,9 @@
           }
         }
         const threshold = referenceHold * quieterRatio;
-        lowerDuration = frame.power < threshold ? lowerDuration + frame.duration : 0;
-        const recovering = lowerDuration >= NORMALIZATION_PROFILE.recoveryConfirmationMs / 1e3 && reference < threshold;
+        const confirmation = NORMALIZATION_PROFILE.recoveryConfirmationMs / 1e3;
+        lowerDuration = frame.power < threshold ? Math.min(confirmation + 0.5, lowerDuration + frame.duration) : Math.max(0, lowerDuration - 2 * frame.duration);
+        const recovering = lowerDuration >= confirmation && reference < threshold;
         const releasingCut = recovering && referenceHold > targetPower;
         const decay = releasingCut ? NORMALIZATION_PROFILE.referenceDecayLuPerSecond : 0.5;
         referenceHold *= 10 ** (-decay * frame.duration / 10);
@@ -3000,7 +3001,8 @@ Output ${output}% \xB7 Selected ${selected}%`;
     const handler = (event) => {
       if (event.key !== "Escape" && event.key !== "Tab") return;
       const target = event.target === document2 ? document2.activeElement : event.target;
-      if (!popup.contains(target)) return;
+      const unfocused = !target || target === document2.body || target === document2.documentElement;
+      if (!unfocused && !popup.contains(target)) return;
       if (event.key === "Escape") {
         try {
           if (popup.querySelector("select:open")) return;
@@ -3017,10 +3019,10 @@ Output ${output}% \xB7 Selected ${selected}%`;
       }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
+      if (event.shiftKey && (unfocused || document2.activeElement === first || document2.activeElement === popup)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
+      } else if (!event.shiftKey && (unfocused || document2.activeElement === last || document2.activeElement === popup)) {
         event.preventDefault();
         first.focus();
       }
@@ -5644,13 +5646,13 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
       if (typeof player.wakeUpControls === "function") {
         try {
           player.wakeUpControls();
-        } catch (e) {
+        } catch {
         }
       }
       if (typeof player.showControls === "function") {
         try {
           player.showControls();
-        } catch (e) {
+        } catch {
         }
       }
       player.classList.remove("ytp-autohide", "ytp-hide-controls");
@@ -5850,6 +5852,7 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
           keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
           return;
         }
+        if (event.target.closest?.('.ytp-popup:not(button), [role="menu"]')) return;
         if (!player.contains(event.target) && !player.contains(document.activeElement)) return;
         slider.value = String(getUnderlyingVolume(video));
         applyKeyboardVolumeStep(event, { markInteraction: false });

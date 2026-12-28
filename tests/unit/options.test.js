@@ -35,3 +35,35 @@ test('Escape keeps the options dialog open while a native select picker is open'
   cleanup();
   dom.window.close();
 });
+
+test('unfocused page keys belong to the open options dialog but other controls keep theirs',()=>{
+  const dom=new JSDOM('<button id="outside">Outside</button><div id="popup"><button id="first">First</button><button id="last">Last</button></div>');
+  const { document, KeyboardEvent }=dom.window;
+  const popup=document.getElementById('popup');
+  let closed=0;
+  const cleanup=bindOptionsPopupKeyboard({document,popup,closePopup:()=>{closed++;}});
+  const press=(target,key,init={})=>{
+    const event=new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...init});
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  const outside=document.getElementById('outside');
+  outside.focus();
+  assert.equal(press(outside,'Escape').defaultPrevented,false);
+  assert.equal(closed,0);
+
+  outside.blur();
+  assert.equal(document.activeElement,document.body);
+  press(document.body,'Tab');
+  assert.equal(document.activeElement.id,'first');
+  document.activeElement.blur();
+  press(document.body,'Tab',{shiftKey:true});
+  assert.equal(document.activeElement.id,'last');
+  document.activeElement.blur();
+  assert.equal(press(document.body,'Escape').defaultPrevented,true);
+  assert.equal(closed,1);
+
+  cleanup();
+  dom.window.close();
+});

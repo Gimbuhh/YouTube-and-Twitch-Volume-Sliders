@@ -217,3 +217,27 @@ test('the temporary limit releases smoothly across the end of the sparse history
   }
   assert.ok(previous > 1);
 });
+
+test('short speech peaks do not restart recovery, while a returning loud passage still cancels it', () => {
+  const state = createProgrammeState(.3), loud = .16, quiet = .01;
+  const feed = power => {
+    state.frame({ power, rawPower: power, duration: .05 });
+    return 20 * Math.log10(state.getProgrammeGain());
+  };
+  for (let i = 0; i < 200; i++) feed(loud);
+  const held = feed(loud);
+  let gain;
+  // One peak every 500 ms reaches the old loud level, as speech syllables do.
+  for (let i = 0; i < 160; i++) gain = feed(i % 10 === 9 ? loud : quiet);
+  assert.ok(gain > held + 7, `recovered only ${gain - held} dB`);
+
+  const mixed = createProgrammeState(.3);
+  const mix = power => {
+    mixed.frame({ power, rawPower: power, duration: .05 });
+    return 20 * Math.log10(mixed.getProgrammeGain());
+  };
+  for (let i = 0; i < 200; i++) mix(loud);
+  const start = mix(loud);
+  for (let i = 0; i < 400; i++) gain = mix(i % 40 < 20 ? quiet : loud);
+  assert.ok(Math.abs(gain - start) < 1, 'alternating loud passages keep protection');
+});

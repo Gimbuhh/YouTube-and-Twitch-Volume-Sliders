@@ -479,10 +479,10 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
         // Wake the native idle state too: showControls alone changes visibility
         // but leaves the playback clock and scrubber asleep after pointer exit.
         if (typeof player.wakeUpControls === 'function') {
-            try { player.wakeUpControls(); } catch (e) { /* ignore player API errors */ }
+            try { player.wakeUpControls(); } catch { /* ignore player API errors */ }
         }
         if (typeof player.showControls === 'function') {
-            try { player.showControls(); } catch (e) { /* ignore player API errors */ }
+            try { player.showControls(); } catch { /* ignore player API errors */ }
         }
         player.classList.remove('ytp-autohide', 'ytp-hide-controls');
     }
@@ -712,6 +712,8 @@ html.tm-yt-volume-native-replacement-active .ytp-volume-area {
                 keyboardFeedback.showMute(getUnderlyingVolume(video), isMuted(video));
                 return;
             }
+            // YouTube's own menus use the arrows to move between their items.
+            if (event.target.closest?.('.ytp-popup:not(button), [role="menu"]')) return;
             if (!player.contains(event.target) && !player.contains(document.activeElement)) return;
             slider.value = String(getUnderlyingVolume(video));
             applyKeyboardVolumeStep(event, { markInteraction: false });

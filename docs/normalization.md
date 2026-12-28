@@ -21,7 +21,7 @@ The profile targets -18 LUFS before the selected listening-level adjustment, wit
 
 Programme matching uses active frames from a rolling three-second window and caps boost at 6 dB. After silence, a burst can be the only sample in that window. Once a listening level is established, the first 800 ms of sparse active history can temporarily reduce gain without replacing that level. The temporary cut releases at up to 24 dB/s during active audio. Silence holds the cut.
 
-After a sustained loud passage, recovery begins to accelerate once three active seconds of quieter frames and the rolling 65th percentile both indicate a drop of at least 1 LU from the held reference. Silence and pause do not count toward confirmation. The reference falls at up to 6 LU/s toward the target, with a 700 ms gain recovery constant. Boost retains the slower 0.5 LU/s decay and three-second recovery.
+After a sustained loud passage, recovery begins to accelerate once a net three active seconds of quieter frames and the rolling 65th percentile both indicate a drop of at least 1 LU from the held reference. Louder frames reduce the confirmation count at twice the rate rather than clearing it, so short speech peaks do not restart the wait. Silence and pause do not count toward confirmation. The reference falls at up to 6 LU/s toward the target, with a 700 ms gain recovery constant. Boost retains the slower 0.5 LU/s decay and three-second recovery.
 
 The settings panel and waveform tooltip show the most recent matched Output and Selected pair while a new selection settles. The slider follows input immediately. Silent startup still delivers programme frames to the watchdog, while the worklet skips short power readings below the startup threshold.
 

@@ -54,8 +54,14 @@ export function createProgrammeState(selected = .3, energyHeadroomLu = NORMALIZA
       // Count quieter frames while the old loud passage ages out. Require
       // both sustained evidence and a lower percentile before recovering.
       const threshold = referenceHold * quieterRatio;
-      lowerDuration = frame.power < threshold ? lowerDuration + frame.duration : 0;
-      const recovering = lowerDuration >= NORMALIZATION_PROFILE.recoveryConfirmationMs / 1000
+      // Speech has short peaks, so louder frames drain the count at twice the
+      // rate instead of clearing it. The cap lets a returning loud passage
+      // cancel recovery quickly.
+      const confirmation = NORMALIZATION_PROFILE.recoveryConfirmationMs / 1000;
+      lowerDuration = frame.power < threshold
+        ? Math.min(confirmation + .5, lowerDuration + frame.duration)
+        : Math.max(0, lowerDuration - 2 * frame.duration);
+      const recovering = lowerDuration >= confirmation
         && reference < threshold;
       const releasingCut = recovering && referenceHold > targetPower;
       const decay = releasingCut ? NORMALIZATION_PROFILE.referenceDecayLuPerSecond : .5;

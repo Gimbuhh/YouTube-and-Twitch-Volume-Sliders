@@ -580,8 +580,9 @@
           }
         }
         const threshold = referenceHold * quieterRatio;
-        lowerDuration = frame.power < threshold ? lowerDuration + frame.duration : 0;
-        const recovering = lowerDuration >= NORMALIZATION_PROFILE.recoveryConfirmationMs / 1e3 && reference < threshold;
+        const confirmation = NORMALIZATION_PROFILE.recoveryConfirmationMs / 1e3;
+        lowerDuration = frame.power < threshold ? Math.min(confirmation + 0.5, lowerDuration + frame.duration) : Math.max(0, lowerDuration - 2 * frame.duration);
+        const recovering = lowerDuration >= confirmation && reference < threshold;
         const releasingCut = recovering && referenceHold > targetPower;
         const decay = releasingCut ? NORMALIZATION_PROFILE.referenceDecayLuPerSecond : 0.5;
         referenceHold *= 10 ** (-decay * frame.duration / 10);
@@ -3250,7 +3251,8 @@ Output ${output}% \xB7 Selected ${selected}%`;
     const handler = (event) => {
       if (event.key !== "Escape" && event.key !== "Tab") return;
       const target = event.target === document2 ? document2.activeElement : event.target;
-      if (!popup.contains(target)) return;
+      const unfocused = !target || target === document2.body || target === document2.documentElement;
+      if (!unfocused && !popup.contains(target)) return;
       if (event.key === "Escape") {
         try {
           if (popup.querySelector("select:open")) return;
@@ -3267,10 +3269,10 @@ Output ${output}% \xB7 Selected ${selected}%`;
       }
       const first = focusable[0];
       const last = focusable[focusable.length - 1];
-      if (event.shiftKey && (document2.activeElement === first || document2.activeElement === popup)) {
+      if (event.shiftKey && (unfocused || document2.activeElement === first || document2.activeElement === popup)) {
         event.preventDefault();
         last.focus();
-      } else if (!event.shiftKey && (document2.activeElement === last || document2.activeElement === popup)) {
+      } else if (!event.shiftKey && (unfocused || document2.activeElement === last || document2.activeElement === popup)) {
         event.preventDefault();
         first.focus();
       }
@@ -5879,7 +5881,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
             parent = parent.return;
           }
         }
-      } catch (e) {
+      } catch {
       }
       cachedApi = null;
       cachedApiFromElement = null;
@@ -5898,7 +5900,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
           const vol = api.getVolume();
           return Math.round((typeof vol === "number" ? vol : 0) * 100);
         }
-      } catch (e) {
+      } catch {
       }
       return Math.round((Number(video?.volume) || 0) * 100);
     }
@@ -5918,7 +5920,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
           nativeVolumeOwners.delete(video);
           api.setVolume(Math.min(1, Math.max(0, value / 100)));
           return;
-        } catch (e) {
+        } catch {
         }
       }
       nativeVolumeOwners.add(video);
@@ -5931,7 +5933,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
       try {
         const api = getTwitchPlayerApi(video);
         if (api && api.isMuted && !nativeMuteOwners.has(video)) return api.isMuted();
-      } catch (e) {
+      } catch {
       }
       return !!video.muted;
     }
@@ -5952,7 +5954,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
           setNativeVideoMuted(video, nextMuted);
           return;
         }
-      } catch (e) {
+      } catch {
       }
       nativeMuteOwners.add(video);
       setNativeVideoMuted(video, nextMuted);
@@ -5999,7 +6001,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
           if (api?.setMuted && (!api.isMuted || !api.isMuted())) {
             api.setMuted(true);
           }
-        } catch (e) {
+        } catch {
         }
         if (!video.muted || !video.defaultMuted) {
           setNativeVideoMuted(video, true);
@@ -6029,7 +6031,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
         }
         updateSliderBar(slider);
         updateVolumeIndicator(document.getElementById(OVERLAY_ID), displayValue, muted);
-      } catch (e) {
+      } catch {
       }
     }
     const {
@@ -6394,7 +6396,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
           if (!muted) {
             scheduleSaveVolume(playerVolume);
           }
-        } catch (e) {
+        } catch {
         }
       };
       video.addEventListener("volumechange", onVideoVolumeChange);
@@ -6700,7 +6702,7 @@ Output ${output}% \xB7 Selected ${selected}%`;
             return window.location.pathname;
           }
           return new URL(String(urlArg), window.location.href).pathname;
-        } catch (e) {
+        } catch {
           return window.location.pathname;
         }
       };

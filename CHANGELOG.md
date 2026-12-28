@@ -13,6 +13,10 @@
 - **Compact players** - Settings fit inside smaller players and adjust as the player resizes. In short players, Mode scrolls with the settings so more controls fit below the tabs.
 - **Keyboard and screen reader support** - The options button announces a dialog. Escape leaves focus alone when you move to another control outside the dialog.
 
+### Fixes
+
+- **YouTube menu navigation** - Up and Down move through YouTube's own player menus again instead of changing the volume.
+
 ## v3.1.1 - 2026-12-11
 
 ### Fixes

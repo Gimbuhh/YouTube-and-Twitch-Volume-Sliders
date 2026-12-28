@@ -487,7 +487,7 @@ export function startTwitchVolumeSlider() {
                     parent = parent.return;
                 }
             }
-        } catch (e) { /* React structure may change */ }
+        } catch { /* React structure may change */ }
         cachedApi = null;
         cachedApiFromElement = null;
         return null;
@@ -511,7 +511,7 @@ export function startTwitchVolumeSlider() {
                 const vol = api.getVolume();
                 return Math.round((typeof vol === 'number' ? vol : 0) * 100);
             }
-        } catch (e) { /* fall through */ }
+        } catch { /* fall through */ }
         return Math.round((Number(video?.volume) || 0) * 100);
     }
 
@@ -538,7 +538,7 @@ export function startTwitchVolumeSlider() {
                 nativeVolumeOwners.delete(video);
                 api.setVolume(Math.min(1, Math.max(0, value / 100)));
                 return;
-            } catch (e) { /* fall through */ }
+            } catch { /* fall through */ }
         }
         nativeVolumeOwners.add(video);
         video.volume = value / 100;
@@ -554,7 +554,7 @@ export function startTwitchVolumeSlider() {
         try {
             const api = getTwitchPlayerApi(video);
             if (api && api.isMuted && !nativeMuteOwners.has(video)) return api.isMuted();
-        } catch (e) { /* fall through */ }
+        } catch { /* fall through */ }
         return !!video.muted;
     }
 
@@ -580,7 +580,7 @@ export function startTwitchVolumeSlider() {
                 setNativeVideoMuted(video, nextMuted);
                 return;
             }
-        } catch (e) { /* fall through */ }
+        } catch { /* fall through */ }
         nativeMuteOwners.add(video);
         setNativeVideoMuted(video, nextMuted);
     }
@@ -635,7 +635,7 @@ export function startTwitchVolumeSlider() {
                 if (api?.setMuted && (!api.isMuted || !api.isMuted())) {
                     api.setMuted(true);
                 }
-            } catch (e) { /* Twitch API may still be initializing */ }
+            } catch { /* Twitch API may still be initializing */ }
             if (!video.muted || !video.defaultMuted) {
                 setNativeVideoMuted(video, true);
             }
@@ -668,7 +668,7 @@ export function startTwitchVolumeSlider() {
             }
             updateSliderBar(slider);
             updateVolumeIndicator(document.getElementById(OVERLAY_ID), displayValue, muted);
-        } catch (e) { /* prevent crash */ }
+        } catch { /* prevent crash */ }
     }
 
     const {
@@ -1067,7 +1067,7 @@ export function startTwitchVolumeSlider() {
                 if (!muted) {
                     scheduleSaveVolume(playerVolume);
                 }
-            } catch (e) { /* prevent crash */ }
+            } catch { /* prevent crash */ }
         };
         video.addEventListener('volumechange', onVideoVolumeChange);
         let sourceMutePending = false;
@@ -1399,7 +1399,7 @@ export function startTwitchVolumeSlider() {
                     return window.location.pathname;
                 }
                 return new URL(String(urlArg), window.location.href).pathname;
-            } catch (e) {
+            } catch {
                 return window.location.pathname;
             }
         };

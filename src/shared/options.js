@@ -26,7 +26,10 @@ export function bindOptionsPopupKeyboard({ document, popup, closePopup }) {
   const handler = (event) => {
     if (event.key !== 'Escape' && event.key !== 'Tab') return;
     const target = event.target === document ? document.activeElement : event.target;
-    if (!popup.contains(target)) return;
+    // Moving the player can drop focus to the page. No other control owns the
+    // key then, so the open dialog keeps handling it.
+    const unfocused = !target || target === document.body || target === document.documentElement;
+    if (!unfocused && !popup.contains(target)) return;
     if (event.key === 'Escape') {
       try {
         if (popup.querySelector('select:open')) return;
@@ -42,10 +45,10 @@ export function bindOptionsPopupKeyboard({ document, popup, closePopup }) {
     }
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (event.shiftKey && (document.activeElement === first || document.activeElement === popup)) {
+    if (event.shiftKey && (unfocused || document.activeElement === first || document.activeElement === popup)) {
       event.preventDefault();
       last.focus();
-    } else if (!event.shiftKey && (document.activeElement === last || document.activeElement === popup)) {
+    } else if (!event.shiftKey && (unfocused || document.activeElement === last || document.activeElement === popup)) {
       event.preventDefault();
       first.focus();
     }
