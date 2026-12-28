@@ -1,6 +1,6 @@
 # Changelog
 
-## v3.2 - 2026-12-28
+## v3.2 - 2026-12-29
 
 ### Audio normalization
 
