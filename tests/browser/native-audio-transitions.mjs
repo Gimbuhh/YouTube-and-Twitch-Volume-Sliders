@@ -66,16 +66,41 @@ try {
         return connect.call(this, target, ...args);
       };
       const failures = [];
+      const disconnect = AudioNode.prototype.disconnect, portClose = MessagePort.prototype.close, portPostMessage = MessagePort.prototype.postMessage;
+      AudioNode.prototype.disconnect = function (...args) {
+        console.log('[transition] disconnect ' + this.constructor.name);
+        const result = disconnect.apply(this, args);
+        console.log('[transition] disconnected ' + this.constructor.name);
+        return result;
+      };
+      MessagePort.prototype.close = function (...args) {
+        console.log('[transition] port.close');
+        const result = portClose.apply(this, args);
+        console.log('[transition] port.closed');
+        return result;
+      };
+      MessagePort.prototype.postMessage = function (...args) {
+        if (args[0] !== 'stop') return portPostMessage.apply(this, args);
+        console.log('[transition] port.postMessage stop');
+        const result = portPostMessage.apply(this, args);
+        console.log('[transition] port.postMessage stopped');
+        return result;
+      };
       async function start() {
+        console.log('[transition] creating playback');
         const playback = playbackTest.createAudiblePlayback({ window, video, selected: .3,
           onMetrics() { playback.setState({ selected: .3, muted: false, paused: false }); }, onFailure: error => failures.push(`${error.name}: ${error.message}`) });
+        console.log('[transition] created playback');
         await traced('playback.ready', () => playback.ready); video.volume = 1;
         const stream = (video.captureStream || video.mozCaptureStream).call(video); streams.push(stream);
         await traced('startAnalysis', () => playback.startAnalysis(stream.getAudioTracks()[0])); return playback;
       }
       let playback = await start();
+      console.log('[transition] waiting for signal');
       await new Promise(resolve => setTimeout(resolve, 900));
+      console.log('[transition] dispose requested');
       const disposed = playback.dispose();
+      console.log('[transition] dispose returned');
       if (transition === 'ordinary') {
         await traced('dispose', () => disposed); video.volume = .3;
         await traced('fadeInMediaOutput', () => playbackTest.fadeInMediaOutput(window, video));
