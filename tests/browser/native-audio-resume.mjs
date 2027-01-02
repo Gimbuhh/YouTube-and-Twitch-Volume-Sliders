@@ -55,11 +55,29 @@ try {
       const stream = (video.captureStream || video.mozCaptureStream).call(video);
       await playback.startAnalysis(stream.getAudioTracks()[0]);
       await sleep(900);
+      const waitForState = (target, timeoutMs = 5000) => context.state === target
+        ? Promise.resolve()
+        : new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            context.removeEventListener('statechange', onChange);
+            reject(new Error(`AudioContext did not reach ${target} within ${timeoutMs}ms (stuck at ${context.state})`));
+          }, timeoutMs);
+          const onChange = () => {
+            if (context.state !== target) return;
+            clearTimeout(timer);
+            context.removeEventListener('statechange', onChange);
+            resolve();
+          };
+          context.addEventListener('statechange', onChange);
+        });
       const resumes = [];
       for (let cycle = 0; cycle < 3; cycle++) {
         video.pause(); await sleep(300);
         const state = context.state, pausedAt = context.currentTime;
         await video.play();
+        // Wait for the resumed audio graph to start rendering before sampling
+        // the post-resume window (virtual Linux sinks can take >1s to reopen).
+        await waitForState('running');
         resumes.push({ state, at: pausedAt, media: video.currentTime });
         await sleep(650);
       }

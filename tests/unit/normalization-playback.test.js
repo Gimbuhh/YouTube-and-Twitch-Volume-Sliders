@@ -186,3 +186,24 @@ test('worklet analysis caches addModule per AudioContext across playback session
   assert.equal(addModuleCalls, 1, 'audioWorklet.addModule must only register once per AudioContext');
   assert.equal(createdNodes, 2, 'each playback session creates its own AudioWorkletNode');
 });
+
+test('older Firefox playback reports unknown output latency without calling the unsafe getter', async t => {
+  const runtime = createRuntime();
+  Object.defineProperty(runtime.window.navigator, 'userAgent', { value: 'Mozilla/5.0 Gecko/20100101 Firefox/162.0' });
+  const video = runtime.document.createElement('video'); runtime.document.body.append(video);
+  const audio = mockAudioCapture(runtime.window, video), BaseContext = runtime.window.AudioContext;
+  let reads = 0, metrics;
+  runtime.window.AudioContext = class extends BaseContext {
+    get outputLatency() { reads++; throw new Error('unsafe Firefox latency getter'); }
+  };
+  const playback = createAudiblePlayback({ window: runtime.window, video, selected: .3,
+    onMetrics(value) { metrics = value; }, onFailure: error => assert.fail(error) });
+  t.after(async () => { await playback.dispose(); runtime.close(); });
+  await playback.ready; await playback.startAnalysis();
+  audio.nodes[0].port.onmessage({ data: { rawPower: .01, power: .02, duration: .05 } });
+  assert.equal(metrics.outputLatencyMs, null);
+  playback.setState({ selected: .3, muted: false, paused: false });
+  playback.setState({ selected: .3, muted: false, paused: true });
+  await playback.dispose();
+  assert.equal(reads, 0, 'neither metrics nor transition scheduling may query the unsafe getter');
+});

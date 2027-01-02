@@ -768,8 +768,18 @@
 
   // src/shared/normalization-output.js
   var documents = /* @__PURE__ */ new WeakMap();
-  function mediaTransitionTime(context) {
-    return context.currentTime + Math.max(context.baseLatency || 0, context.outputLatency || 0, 128 / context.sampleRate);
+  function hasUnsafeOutputLatency(window2) {
+    const match = /Firefox\/(\d+)/.exec(window2.navigator?.userAgent || "");
+    return !!match && Number(match[1]) < 164;
+  }
+  function readOutputLatency(window2, context) {
+    if (hasUnsafeOutputLatency(window2)) return null;
+    const latency = context.outputLatency;
+    return Number.isFinite(latency) && latency >= 0 ? latency : null;
+  }
+  function mediaTransitionTime(window2, context) {
+    const latency = hasUnsafeOutputLatency(window2) ? 0.04 : readOutputLatency(window2, context) || 0;
+    return context.currentTime + Math.max(context.baseLatency || 0, latency, 128 / context.sampleRate);
   }
   function waitForMediaRender(window2, context, time) {
     return new Promise((resolve) => {
@@ -786,7 +796,7 @@
     const context = document2.context;
     return waitForMediaRender(window2, context, context.currentTime + (context.baseLatency || 0) + 256 / context.sampleRate).then(() => {
       if (route.ordinary !== gate || route.pending) return;
-      const at = mediaTransitionTime(context);
+      const at = mediaTransitionTime(window2, context);
       gate.gain.setValueAtTime(0, at);
       gate.gain.linearRampToValueAtTime(1, at + 5e-3);
     });
@@ -1080,6 +1090,7 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
       if (!freshSelection && now - lastReport < 100) return;
       lastReport = now;
       if (settled || !reading) reading = { selected: percent, gain: graph.readGain() };
+      const outputLatency = readOutputLatency(window2, context);
       onMetrics({
         ...reading,
         samples,
@@ -1087,7 +1098,7 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
         backend: "native graph",
         meterBackend,
         baseLatencyMs: (context.baseLatency || 0) * 1e3,
-        outputLatencyMs: (context.outputLatency || 0) * 1e3
+        outputLatencyMs: outputLatency === null ? null : outputLatency * 1e3
       });
     }
     const owned = {
@@ -1135,10 +1146,10 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
           if (silent) {
             gate.gain.setValueAtTime(value, now);
             gate.gain.linearRampToValueAtTime(0, now + 5e-3);
-            silenced = waitForMediaRender(window2, context, mediaTransitionTime(context) + 5e-3 + 128 / context.sampleRate);
+            silenced = waitForMediaRender(window2, context, mediaTransitionTime(window2, context) + 5e-3 + 128 / context.sampleRate);
           } else {
             silenced = null;
-            const at = mediaTransitionTime(context);
+            const at = mediaTransitionTime(window2, context);
             gate.gain.setValueAtTime(0, now);
             gate.gain.setValueAtTime(0, at);
             gate.gain.linearRampToValueAtTime(1, at + 5e-3);
@@ -1156,7 +1167,7 @@ registerProcessor('tm-native-graph-meter', class extends AudioWorkletProcessor {
           disposal = Promise.resolve(output.restore());
           return disposal;
         }
-        const at = mediaTransitionTime(context);
+        const at = mediaTransitionTime(window2, context);
         gate.gain.cancelScheduledValues(at);
         gate.gain.setValueAtTime(gate.gain.value, at);
         gate.gain.linearRampToValueAtTime(0, at + 5e-3);
