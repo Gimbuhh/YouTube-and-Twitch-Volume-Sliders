@@ -9,6 +9,7 @@ const firefox = process.argv.includes('--firefox');
 const browser = firefox ? await launchFirefox() : await launchChrome(['--autoplay-policy=no-user-gesture-required', '--mute-audio']);
 try {
   const page = await browser.newPage();
+  page.on('console', message => { if (message.text().startsWith('[transition]')) console.log(message.text()); });
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><video></video>' }));
   const code = (await build({ stdin: { contents: "export {createAudiblePlayback} from './src/shared/normalization-playback.js'; export {fadeInMediaOutput} from './src/shared/normalization-output.js';",
     resolveDir: fileURLToPath(new URL('../../', import.meta.url)) }, bundle: true, write: false, format: 'iife', globalName: 'playbackTest' })).outputFiles[0].text;
@@ -17,10 +18,29 @@ try {
   // Firefox delivers control commands in batches; repeat handoffs to cover
   // different command/renderer phases rather than retrying a failed assertion.
   for (let trial=0;trial<(firefox ? 3 : 1);trial++) for (const sampleRate of (firefox ? [undefined] : [44100, 48000, 96000])) for (const transition of ['navigation', 'restart', 'ordinary']) {
+    console.log(`Starting trial ${trial}, ${transition}, ${sampleRate ?? 'device rate'}`);
     await page.goto('https://audio-transitions.test/');
     await page.addScriptTag({ content: code });
     const result = await page.evaluate(async ({ transition, sampleRate }) => {
       const video = document.querySelector('video'), rate = 48000, frames = rate * 4;
+      let context;
+      async function traced(label, run) {
+        console.log('[transition] start ' + label);
+        let timer;
+        try {
+          const value = await Promise.race([
+            Promise.resolve().then(run),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error(label + ' timed out; ' + JSON.stringify({
+                videoTime: video.currentTime, paused: video.paused, ended: video.ended,
+                readyState: video.readyState, contextState: context?.state, contextTime: context?.currentTime
+              }))), 10000);
+            })
+          ]);
+          console.log('[transition] done ' + label);
+          return value;
+        } finally { clearTimeout(timer); }
+      }
       const wav = new ArrayBuffer(44 + frames * 2), view = new DataView(wav);
       function text(at, value) { for (let i = 0; i < value.length; i++) view.setUint8(at + i, value.charCodeAt(i)); }
       text(0, 'RIFF'); view.setUint32(4, wav.byteLength - 8, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
@@ -28,13 +48,13 @@ try {
       view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, 'data'); view.setUint32(40, frames * 2, true);
       for (let i = 0; i < frames; i++) view.setInt16(44 + i * 2, Math.round(.08 * 32767 * Math.sin(2 * Math.PI * 997 * i / rate)), true);
       video.src = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })); video.volume = 0;
-      await video.play();
+      await traced('video.play', () => video.play());
       const streams = [];
       const connect = AudioNode.prototype.connect, blocks = [];
-      const BaseContext = AudioContext, context = new BaseContext({ sampleRate });
-      await context.audioWorklet.addModule(URL.createObjectURL(new Blob([`registerProcessor('recorder',class extends AudioWorkletProcessor {
+      const BaseContext = AudioContext; context = new BaseContext({ sampleRate });
+      await traced('recorder.addModule', () => context.audioWorklet.addModule(URL.createObjectURL(new Blob([`registerProcessor('recorder',class extends AudioWorkletProcessor {
         process(inputs){this.port.postMessage(new Float32Array(inputs[0]?.[0]||128));return true}
-      })`], { type: 'application/javascript' })));
+      })`], { type: 'application/javascript' }))));
       const collector = new AudioWorkletNode(context, 'recorder', { channelCount: 1, channelCountMode: 'explicit' });
       collector.port.onmessage = ({ data }) => blocks.push(data);
       collector.connect(context.destination);
@@ -48,15 +68,16 @@ try {
       async function start() {
         const playback = playbackTest.createAudiblePlayback({ window, video, selected: .3,
           onMetrics() { playback.setState({ selected: .3, muted: false, paused: false }); }, onFailure: error => failures.push(`${error.name}: ${error.message}`) });
-        await playback.ready; video.volume = 1;
+        await traced('playback.ready', () => playback.ready); video.volume = 1;
         const stream = (video.captureStream || video.mozCaptureStream).call(video); streams.push(stream);
-        await playback.startAnalysis(stream.getAudioTracks()[0]); return playback;
+        await traced('startAnalysis', () => playback.startAnalysis(stream.getAudioTracks()[0])); return playback;
       }
       let playback = await start();
       await new Promise(resolve => setTimeout(resolve, 900));
       const disposed = playback.dispose();
       if (transition === 'ordinary') {
-        await disposed; video.volume = .3; await playbackTest.fadeInMediaOutput(window, video);
+        await traced('dispose', () => disposed); video.volume = .3;
+        await traced('fadeInMediaOutput', () => playbackTest.fadeInMediaOutput(window, video));
       }
       if (transition === 'restart') playback = await start();
       await new Promise(resolve => setTimeout(resolve, 350));
