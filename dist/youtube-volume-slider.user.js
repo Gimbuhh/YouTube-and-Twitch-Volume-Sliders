@@ -860,12 +860,16 @@
     }
     const context = document2.context;
     if (context.state === "running") document2.activated = true;
+    if (document2.resuming) return document2.resuming;
     if (document2.active.size) {
       if (document2.suspending) return document2.suspending.then(() => reconcile(document2));
       if (context.state === "suspended") {
-        return context.resume().then(() => {
+        document2.resuming = context.resume().finally(() => {
+          document2.resuming = null;
+        }).then(() => {
           if (context.state === "running") return reconcile(document2);
         });
+        return document2.resuming;
       }
       return Promise.resolve();
     }

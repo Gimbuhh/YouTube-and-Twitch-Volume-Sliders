@@ -7,7 +7,6 @@ const firefox = process.argv.includes('--firefox');
 const browser = firefox ? await launchFirefox() : await launchChrome(['--autoplay-policy=no-user-gesture-required', '--mute-audio']);
 try {
   const page = await browser.newPage();
-  page.on('console', message => { if (message.text().startsWith('[resume]')) console.log(message.text()); });
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><video></video>' }));
   const code = (await build({ stdin: { contents: "export {createAudiblePlayback} from './src/shared/normalization-playback.js';",
     resolveDir: fileURLToPath(new URL('../../', import.meta.url)) }, bundle: true, write: false, format: 'iife', globalName: 'playbackTest' })).outputFiles[0].text;
@@ -26,18 +25,6 @@ try {
       video.src = URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })); video.volume = 0;
       await video.play();
       const BaseContext = AudioContext, context = new BaseContext({ sampleRate }), blocks = [], failures = [];
-      const report = (stage) => console.log('[resume] ' + stage + ' ' + JSON.stringify({
-        state: context.state, time: context.currentTime, media: video.currentTime, paused: video.paused
-      }));
-      for (const method of ['resume', 'suspend']) {
-        const original = context[method].bind(context);
-        context[method] = (...args) => {
-          report(method + ' called');
-          return original(...args).then(value => { report(method + ' resolved'); return value; }, error => { report(method + ' rejected'); throw error; });
-        };
-      }
-      context.addEventListener('statechange', () => report('statechange'));
-      for (const type of ['play','playing','pause','ended']) video.addEventListener(type, () => report('video ' + type));
       // Count samples in processing order: repeated renderer timestamps must
       // not overwrite earlier PCM or manufacture a gap in the recording.
       await context.audioWorklet.addModule(URL.createObjectURL(new Blob([`registerProcessor('recorder',class extends AudioWorkletProcessor {
@@ -70,11 +57,11 @@ try {
       await sleep(900);
       const resumes = [];
       for (let cycle = 0; cycle < 3; cycle++) {
-        report('cycle ' + cycle + ' pause'); video.pause(); await sleep(300); report('cycle ' + cycle + ' paused');
+        video.pause(); await sleep(300);
         const state = context.state, pausedAt = context.currentTime;
-        await video.play(); report('cycle ' + cycle + ' play resolved');
+        await video.play();
         resumes.push({ state, at: pausedAt, media: video.currentTime });
-        await sleep(650); report('cycle ' + cycle + ' after resume');
+        await sleep(650);
       }
       await new Promise(resolve => { flushed = resolve; collector.port.postMessage('flush'); });
       const values = new Float32Array(blocks.at(-1).at + 128), raw = new Float32Array(values.length);

@@ -159,3 +159,25 @@ test('fixed Firefox and Chromium keep measured output latency', () => {
     assert.equal(mediaTransitionTime(window, context), 1.07);
   }
 });
+
+test('concurrent play, playing and owner activation coalesce into one native resume', async t => {
+  const f = fixture(t);
+  await f.output.resume(); f.output.connect(f.context.createGain());
+  f.audio.paused = true; f.video.dispatchEvent(new f.window.Event('pause'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.context.state, 'suspended');
+  let calls = 0, finish;
+  f.context.resume = () => {
+    calls++;
+    return new Promise(resolve => { finish = () => { f.context.state = 'running'; resolve(); }; });
+  };
+  f.audio.paused = false;
+  f.video.dispatchEvent(new f.window.Event('play'));
+  f.output.setPaused(false);
+  f.video.dispatchEvent(new f.window.Event('playing'));
+  const ready = f.output.resume();
+  assert.equal(calls, 1, 'overlapping media events share the same native resume');
+  finish(); await ready;
+  assert.equal(f.context.state, 'running');
+  assert.equal(f.context.sources.size, 1);
+});
