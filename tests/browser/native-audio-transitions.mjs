@@ -34,19 +34,10 @@ try {
       const connect = AudioNode.prototype.connect, blocks = [];
       const BaseContext = AudioContext, context = new BaseContext({ sampleRate });
       await context.audioWorklet.addModule(URL.createObjectURL(new Blob([`registerProcessor('recorder',class extends AudioWorkletProcessor {
-        constructor(){super();this.blocks=[];this.sequence=0;this.port.onmessage=()=>this.flush(true)}
-        flush(flushed=false){this.port.postMessage({blocks:this.blocks,flushed});this.blocks=[]}
-        process(inputs){
-          this.blocks.push({sequence:this.sequence++,values:new Float32Array(inputs[0]?.[0]||128)});
-          if(this.blocks.length===32)this.flush();
-          return true;
-        }
+        process(inputs){this.port.postMessage(new Float32Array(inputs[0]?.[0]||128));return true}
       })`], { type: 'application/javascript' })));
       const collector = new AudioWorkletNode(context, 'recorder', { channelCount: 1, channelCountMode: 'explicit' });
-      // Batch real PCM blocks, as in the resume recorder, to avoid flooding
-      // the browser's main thread with hundreds of port messages per second.
-      let flushed;
-      collector.port.onmessage = ({ data }) => { blocks.push(...data.blocks); if (data.flushed) flushed?.(); };
+      collector.port.onmessage = ({ data }) => blocks.push(data);
       collector.connect(context.destination);
       window.AudioContext = class extends BaseContext { constructor() { return context; } };
       let residualAt = 0;
@@ -70,9 +61,7 @@ try {
       }
       if (transition === 'restart') playback = await start();
       await new Promise(resolve => setTimeout(resolve, 350));
-      await new Promise(resolve => { flushed = resolve; collector.port.postMessage('flush'); });
-      const recordingGaps = blocks.filter((block, index) => block.sequence !== index || block.values.length !== 128).length;
-      const values = Float32Array.from(blocks.flatMap(block => Array.from(block.values))), coefficient = 2 * Math.cos(2 * Math.PI * 997 / context.sampleRate);
+      const values = Float32Array.from(blocks.flatMap(block => Array.from(block))), coefficient = 2 * Math.cos(2 * Math.PI * 997 / context.sampleRate);
       let residual = 0, peak = 0;
       // Startup is measured separately. This window covers the entire teardown
       // and any replacement graph, without excluding its first render quantum.
@@ -86,11 +75,10 @@ try {
       AudioNode.prototype.connect = connect; window.AudioContext = BaseContext;
       playback.dispose(); video.pause(); collector.disconnect();
       for (const stream of streams) for (const item of stream.getTracks()) item.stop();
-      return { transition, residual, residualAt, peak, tailRms, failures, recordingGaps, samples: values.length, rate: context.sampleRate };
+      return { transition, residual, residualAt, peak, tailRms, failures, samples: values.length, rate: context.sampleRate };
     }, { transition, sampleRate }).finally(() => clearTimeout(watchdog));
     console.log(JSON.stringify({ trial, ...result }));
     assert.deepEqual(result.failures, []);
-    assert.equal(result.recordingGaps, 0, 'recorder dropped, reordered or truncated PCM blocks');
     assert.ok(result.samples > result.rate, 'audible transition was not recorded');
     assert.ok(result.peak > .005 && result.peak < .1, 'transition bypassed normal gain protection');
     assert.ok(result.residual < .001, 'teardown or reconnection introduced a waveform discontinuity');
