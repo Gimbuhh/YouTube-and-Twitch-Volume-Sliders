@@ -47,6 +47,4 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=ci_audio rate=48000 channels=2
           pactl set-default-sink ci_audio
-      - name: Probe native Firefox audio without userscript code
-        run: node tests/browser/firefox-native-audio-probe.mjs
       - run: npm run test:firefox

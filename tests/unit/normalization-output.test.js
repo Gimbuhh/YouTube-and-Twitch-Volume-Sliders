@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { acquireMediaOutput, fadeInMediaOutput } from '../../src/shared/normalization-output.js';
+import { acquireMediaOutput, fadeInMediaOutput, mediaTransitionTime, readOutputLatency } from '../../src/shared/normalization-output.js';
 import { createRuntime } from '../helpers/runtime.js';
 import { mockAudioCapture } from '../helpers/audio.js';
 
@@ -137,4 +137,25 @@ for (const cancelled of [false, true]) test(`a replacement waits for the outgoin
     assert.equal(ordinary.gain.value, 1);
   }
   assert.equal(f.context.sources.size, 1);
+});
+
+test('affected Firefox never queries the synchronous output latency getter', () => {
+  const context = { currentTime: 1, baseLatency: 0, sampleRate: 48000,
+    get outputLatency() { assert.fail('Firefox outputLatency getter must not be accessed'); } };
+  for (const version of [159, 162, 163]) {
+    const window = { navigator: { userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/' + version + '.0' } };
+    assert.equal(readOutputLatency(window, context), null, 'unmeasured latency must stay unknown');
+    assert.equal(mediaTransitionTime(window, context), 1.04, 'keep a future render-batch margin');
+  }
+  context.baseLatency = .08;
+  assert.equal(mediaTransitionTime({ navigator: { userAgent: 'Firefox/162.0' } }, context), 1.08);
+});
+
+test('fixed Firefox and Chromium keep measured output latency', () => {
+  const context = {currentTime: 1, baseLatency: .01, sampleRate: 48000, outputLatency: .07};
+  for (const userAgent of ['Firefox/164.0', 'Chrome/161.0']) {
+    const window = { navigator: { userAgent } };
+    assert.equal(readOutputLatency(window, context), .07);
+    assert.equal(mediaTransitionTime(window, context), 1.07);
+  }
 });

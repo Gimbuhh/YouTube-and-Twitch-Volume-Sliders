@@ -3,11 +3,27 @@
 // route. Normalization owns only the temporary graph connected to that source.
 const documents = new WeakMap();
 
-// Commands can reach the renderer a batch after currentTime was read. Firefox
-// reports zero baseLatency on some devices; outputLatency covers that batch.
-// This lead is for output gates only, never the sample-clocked limiter.
-export function mediaTransitionTime(context) {
-  return context.currentTime + Math.max(context.baseLatency || 0, context.outputLatency || 0, 128 / context.sampleRate);
+// Reading outputLatency can synchronously deadlock older Firefox audio graphs
+// (https://bugzilla.mozilla.org/show_bug.cgi?id=2087988, fixed in Firefox 164).
+// Do not query the getter on affected versions, even for display metrics.
+function hasUnsafeOutputLatency(window) {
+  const match = /Firefox\/(\d+)/.exec(window.navigator?.userAgent || '');
+  return !!match && Number(match[1]) < 164;
+}
+
+export function readOutputLatency(window, context) {
+  if (hasUnsafeOutputLatency(window)) return null;
+  const latency = context.outputLatency;
+  return Number.isFinite(latency) && latency >= 0 ? latency : null;
+}
+
+// Commands can reach the renderer a batch after currentTime was read. Use the
+// measured latency where safe; older Firefox needs a 40 ms transition lead
+// instead of querying its unsafe getter. This is a gate scheduling margin,
+// not a measured device latency and not part of the sample-clocked limiter.
+export function mediaTransitionTime(window, context) {
+  const latency = hasUnsafeOutputLatency(window) ? .04 : readOutputLatency(window, context) || 0;
+  return context.currentTime + Math.max(context.baseLatency || 0, latency, 128 / context.sampleRate);
 }
 
 export function waitForMediaRender(window, context, time) {
@@ -28,7 +44,7 @@ export function fadeInMediaOutput(window, video) {
   const context = document.context;
   return waitForMediaRender(window, context, context.currentTime + (context.baseLatency || 0) + 256 / context.sampleRate).then(() => {
     if (route.ordinary !== gate || route.pending) return;
-    const at = mediaTransitionTime(context);
+    const at = mediaTransitionTime(window, context);
     gate.gain.setValueAtTime(0, at);
     gate.gain.linearRampToValueAtTime(1, at + .005);
   });

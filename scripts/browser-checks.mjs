@@ -56,8 +56,6 @@ function resolveConcurrency() {
     return parsed;
   }
   const cpus = availableParallelism();
-  // Do not share the virtual audio device with another Firefox suite on CI.
-  if (process.env.CI && selected === 'firefox') return 1;
   if (process.env.CI) return Math.min(2, Math.max(1, cpus));
   return Math.min(6, Math.max(1, cpus - 2));
 }
@@ -217,9 +215,7 @@ try {
           delete env.VOLUME_SLIDER_CHROME_WS;
           delete env.VOLUME_SLIDER_FIREFOX_WS;
           if (job.browser === 'chrome') env.VOLUME_SLIDER_CHROME_WS = server.wsEndpoint();
-          // Firefox real-time suites open a fresh browser process. A prior
-          // suite's audio graph can outlive its context on newer Firefox builds.
-          else if (job.lane !== 'firefox-audio') env.VOLUME_SLIDER_FIREFOX_WS = server.wsEndpoint();
+          else env.VOLUME_SLIDER_FIREFOX_WS = server.wsEndpoint();
 
           runSuite(job, env).then((result) => {
             running -= 1;

@@ -1,7 +1,7 @@
 import { createLufsMeter } from './lufs-meter.js';
 import { createProgrammeState, MIN_STARTUP_POWER } from './normalization-gain.js';
 import { createNativeGainGraph } from './normalization-graph.js';
-import { acquireMediaOutput, mediaTransitionTime, waitForMediaRender } from './normalization-output.js';
+import { acquireMediaOutput, mediaTransitionTime, readOutputLatency, waitForMediaRender } from './normalization-output.js';
 
 const registeredWorkletModules = new WeakMap();
 
@@ -96,6 +96,7 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
     if (!freshSelection && now - lastReport < 100) return;
     lastReport = now;
     if (settled || !reading) reading = { selected: percent, gain: graph.readGain() };
+    const outputLatency = readOutputLatency(window, context);
     onMetrics({
       ...reading,
       samples,
@@ -103,7 +104,7 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
       backend: 'native graph',
       meterBackend,
       baseLatencyMs: (context.baseLatency || 0) * 1000,
-      outputLatencyMs: (context.outputLatency || 0) * 1000
+      outputLatencyMs: outputLatency === null ? null : outputLatency * 1000
     });
   }
 
@@ -149,12 +150,12 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
           gate.gain.linearRampToValueAtTime(0, now + .005);
           // Render the closed gate before freezing the context. Otherwise its
           // last nonzero block can reappear at the beginning of the next play.
-          silenced = waitForMediaRender(window, context, mediaTransitionTime(context) + .005 + 128 / context.sampleRate);
+          silenced = waitForMediaRender(window, context, mediaTransitionTime(window, context) + .005 + 128 / context.sampleRate);
         } else {
           // A quick play can cancel an unrendered pause: keep its zero now as
           // well as at the future opening fade, without releasing retained PCM.
           silenced = null;
-          const at = mediaTransitionTime(context);
+          const at = mediaTransitionTime(window, context);
           gate.gain.setValueAtTime(0, now);
           gate.gain.setValueAtTime(0, at);
           gate.gain.linearRampToValueAtTime(1, at + .005);
@@ -172,7 +173,7 @@ export function createAudiblePlayback({ window, video, selected, onMetrics, onFa
         disposal = Promise.resolve(output.restore());
         return disposal;
       }
-      const at = mediaTransitionTime(context);
+      const at = mediaTransitionTime(window, context);
       gate.gain.cancelScheduledValues(at);
       gate.gain.setValueAtTime(gate.gain.value, at);
       gate.gain.linearRampToValueAtTime(0, at + .005);

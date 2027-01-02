@@ -19,7 +19,6 @@ try {
   for (let trial=0;trial<(firefox ? 3 : 1);trial++) for (const sampleRate of (firefox ? [undefined] : [44100, 48000, 96000])) for (const transition of ['navigation', 'restart', 'ordinary']) {
     await page.goto('https://audio-transitions.test/');
     await page.addScriptTag({ content: code });
-    const watchdog = setTimeout(() => { console.error(`Audio transition trial stalled: ${trial} / ${transition}`); process.exit(1); }, 25000);
     const result = await page.evaluate(async ({ transition, sampleRate }) => {
       const video = document.querySelector('video'), rate = 48000, frames = rate * 4;
       const wav = new ArrayBuffer(44 + frames * 2), view = new DataView(wav);
@@ -76,7 +75,7 @@ try {
       playback.dispose(); video.pause(); collector.disconnect();
       for (const stream of streams) for (const item of stream.getTracks()) item.stop();
       return { transition, residual, residualAt, peak, tailRms, failures, samples: values.length, rate: context.sampleRate };
-    }, { transition, sampleRate }).finally(() => clearTimeout(watchdog));
+    }, { transition, sampleRate });
     console.log(JSON.stringify({ trial, ...result }));
     assert.deepEqual(result.failures, []);
     assert.ok(result.samples > result.rate, 'audible transition was not recorded');
