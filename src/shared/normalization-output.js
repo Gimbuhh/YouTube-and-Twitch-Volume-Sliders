@@ -130,21 +130,14 @@ function reconcile(document) {
   }
   const context = document.context;
   if (context.state === 'running') document.activated = true;
-  // Both media events and the owner's state updates can request activation.
-  // Keep one native resume in flight and reconcile the latest route activity
-  // when it settles, rather than queueing redundant renderer operations.
-  if (document.resuming) return document.resuming;
   if (document.active.size) {
     if (document.suspending) return document.suspending.then(() => reconcile(document));
     if (context.state === 'suspended') {
-      document.resuming = context.resume().finally(() => {
-        document.resuming = null;
-      }).then(() => {
+      return context.resume().then(() => {
         // A pause or detachment can arrive while resume is still in flight.
         // Recheck after activation instead of leaving an idle context running.
         if (context.state === 'running') return reconcile(document);
       });
-      return document.resuming;
     }
     return Promise.resolve();
   }
